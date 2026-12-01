@@ -346,14 +346,17 @@ mod tests {
     use super::*;
     use crate::model::geometry::subpaths_bounds;
 
-    /// Any real outline font off the host, via the same system-font database the backend resolves
-    /// with. Returns `None` on a machine with no fonts at all, and every test here then no-ops
-    /// rather than failing on the environment.
+    /// The first host font that outlines Latin text, via the same system-font database the backend
+    /// resolves with. The first face can be a colour-emoji font with no outlines for "Hi" (the
+    /// Ubuntu runner's is). Returns `None` on a machine with no such font, and every test here then
+    /// no-ops rather than failing on the environment.
     fn test_font() -> Option<Vec<u8>> {
         let mut db = fontdb::Database::new();
         db.load_system_fonts();
-        let id = db.faces().find(|f| f.index == 0)?.id;
-        db.with_face_data(id, |data, _| data.to_vec())
+        db.faces().filter(|f| f.index == 0).find_map(|f| {
+            db.with_face_data(f.id, |data, _| data.to_vec())
+                .filter(|data| outline_d(data, 0, &layout("Hi", Anchor::Start), 3).is_some())
+        })
     }
 
     fn layout(text: &str, anchor: Anchor) -> TextLayout {
