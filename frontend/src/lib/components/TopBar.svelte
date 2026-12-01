@@ -93,7 +93,9 @@
   <div class="filename">
     {#if editor.hasDocument}
       <span class="name">{editor.fileName ?? "untitled.svg"}</span>
-      {#if editor.dirty}<span class="dot" title="unsaved changes"></span>{/if}
+      {#if editor.dirty}
+        <span class="dot" title="unsaved changes"></span>
+      {/if}
     {/if}
     <!-- Connected mode only, and dynamically imported so the standalone build ships none of the
          backend code. Outside the hasDocument test on purpose: it's what re-opens the project on
@@ -155,7 +157,11 @@
       onclick={() => workspace.save()}
       disabled={!editor.hasDocument || workspace.busy || (workspace.savesInPlace && !editor.dirty)}
     >
-      {#if workspace.savesInPlace}<Save size={16} />save{:else}<Download size={16} />download{/if}
+      {#if workspace.savesInPlace}
+        <Save size={16} />save
+      {:else}
+        <Download size={16} />download
+      {/if}
     </button>
   </div>
 </header>

@@ -36,9 +36,15 @@
 <Modal {open} {onClose} title="Paste SVG" labelledBy="paste-title">
   <div onkeydown={onKeydown} role="none">
     <h2 id="paste-title">paste svg</h2>
-    <textarea bind:this={field} bind:value={text} spellcheck="false" placeholder={PLACEHOLDER}
+    <textarea
+      bind:this={field}
+      bind:value={text}
+      spellcheck="false"
+      placeholder={PLACEHOLDER}
     ></textarea>
-    {#if workspace.error}<p class="error">{workspace.error}</p>{/if}
+    {#if workspace.error}
+      <p class="error">{workspace.error}</p>
+    {/if}
     <div class="actions">
       <button class="ghost" onclick={onClose}>cancel</button>
       <button class="primary" onclick={load} disabled={!text.trim()}>load</button>

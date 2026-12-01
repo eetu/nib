@@ -90,12 +90,10 @@
 
   function pickKind(e: Event): void {
     const next = (e.currentTarget as HTMLSelectElement).value as Kind;
-    if (next === "currentColor") return setPaint("currentColor");
-    if (next === "color") {
-      const c = anyGrad?.stops[0]?.color ?? readonlyGrad?.stops[0]?.color;
-      return setPaint(c ?? lastColor);
-    }
-    setMode(next);
+    if (next === "currentColor") setPaint("currentColor");
+    else if (next === "color")
+      setPaint(anyGrad?.stops[0]?.color ?? readonlyGrad?.stops[0]?.color ?? lastColor);
+    else setMode(next);
   }
 
   // A stop as a CSS gradient colour-stop, honouring per-stop opacity (a color→transparent fade
@@ -303,8 +301,12 @@
     <select class="kind" value={kind} aria-label="{label} kind" onchange={pickKind}>
       <option value="color">colour</option>
       <option value="currentColor">currentColor</option>
-      {#if advanced || kind === "linear"}<option value="linear">linear gradient</option>{/if}
-      {#if advanced || kind === "radial"}<option value="radial">radial gradient</option>{/if}
+      {#if advanced || kind === "linear"}
+        <option value="linear">linear gradient</option>
+      {/if}
+      {#if advanced || kind === "radial"}
+        <option value="radial">radial gradient</option>
+      {/if}
     </select>
   {/if}
 
@@ -358,7 +360,8 @@
         class="rm"
         disabled={anyGrad.stops.length <= 2}
         aria-label="remove stop"
-        onclick={() => removeStop(selStop)}>×</button
+        onclick={() => removeStop(selStop)}
+        >×</button
       >
     </div>
     {#if anyGrad.stops[selStop]}
@@ -394,7 +397,8 @@
     {#if anyGrad.kind === "radial"}
       <div class="radial">
         <label
-          >cx <input
+          >cx
+          <input
             type="number"
             min="0"
             max="1"
@@ -404,7 +408,8 @@
           /></label
         >
         <label
-          >cy <input
+          >cy
+          <input
             type="number"
             min="0"
             max="1"
@@ -414,7 +419,8 @@
           /></label
         >
         <label
-          >r <input
+          >r
+          <input
             type="number"
             min="0"
             max="2"

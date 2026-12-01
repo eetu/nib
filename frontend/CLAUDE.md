@@ -32,10 +32,11 @@ src/routes/         +layout (tokens + global control base), +page (composition r
 
 ## Validation
 
-Run `yarn validate` after changes — `svelte-check` (typecheck) + eslint + prettier.
+Run `yarn validate` after changes — `svelte-check` (typecheck) + `biome check` (lint, format,
+import order; `@anarkisti/biome-config/svelte`).
 
 - `yarn dev` — dev server (:5173)
-- `yarn lint` / `yarn lint:fix`, `yarn format` / `yarn format:fix`
+- `yarn lint` / `yarn lint:fix`
 - `yarn typecheck` (svelte-check), `yarn test` (vitest, node/jsdom)
 - `yarn build` — production build to `dist/`
 
@@ -57,7 +58,7 @@ Use yarn (the repo-vendored release). Unit tests cover the pure-TS core
   absolute colours, orthogonal to the UI theme.
 - EditorCanvas renders the whole document **declaratively** from the core's render tree
   (`editor.renderTree()`, re-fetched on source change + `treeVersion` bump): one recursive
-  snippet, one `g.artwork`. Editable shapes (imported *and* drawn — everything is a tree node
+  snippet, one `g.artwork`. Editable shapes (imported _and_ drawn — everything is a tree node
   now) draw as `<path>` from the model (live geometry by `uid`, true document z-order); a
   `<g booleanOp>` node paints its computed result (from `booleanResults`, keyed by uid) instead
   of its operands; opaque elements (`<g>`/`<text>`/`<image>`/`<defs>`/…) render verbatim via

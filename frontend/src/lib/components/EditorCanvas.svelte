@@ -17,8 +17,8 @@
     handleAnchor,
     insideQuad,
     SELECT_PAD_PX,
-    transformCursor,
     type TransformHandle,
+    transformCursor,
   } from "$lib/tools/transform";
   import { fitToView, loadViewBox } from "$lib/view";
 
@@ -413,7 +413,7 @@
     const uid = editor.selectedElementUid;
     if (!uid || !inElBox(screenOf(e))) return false;
     const el = svgEl.querySelector(`[data-uid="${CSS.escape(uid)}"]`) as SVGGraphicsElement | null;
-    if (!el || el.tagName.toLowerCase() !== "text" || el.children.length > 0) return false;
+    if (el?.tagName.toLowerCase() !== "text" || el.children.length > 0) return false;
 
     const r = el.getBoundingClientRect();
     const s = svgEl.getBoundingClientRect();
@@ -933,17 +933,17 @@
         <!-- live-boolean group: paint the computed result (operands stay editable but unpainted);
              recomputed each sync via booleanResults so it tracks operand drags -->
         {@const r = booleanByUid.get(n.uid)}
-        {#if r}<path {...r.attributes} d={pathToD(r.subpaths)} />{/if}
+        {#if r}
+          <path {...r.attributes} d={pathToD(r.subpaths)} />
+        {/if}
       {:else}
         {@const p = pathByUid.get(n.uid)}
         {#if p}
           <!-- editable shape: drawn from the model (live geometry) in true z-order, keeping the
                source element's class/transform/fill=url(#…)/… so gradients + CSS survive -->
-          {#if shapeVisible(p)}<path
-              {...shapeAttrs(n.attrs, p)}
-              d={pathToD(p.subpaths)}
-              data-uid={n.uid}
-            />{/if}
+          {#if shapeVisible(p)}
+            <path {...shapeAttrs(n.attrs, p)} d={pathToD(p.subpaths)} data-uid={n.uid} />
+          {/if}
         {:else}
           <!-- opaque element (g / defs / text / image / …): rendered verbatim from the tree.
                Explicit SVG namespace — Svelte can't always infer it for a dynamic recursive tag,
@@ -955,7 +955,9 @@
             {...n.attrs}
             data-uid={n.uid}
           >
-            {#each n.children as c, i (i)}{@render renderNode(c)}{/each}
+            {#each n.children as c, i (i)}
+              {@render renderNode(c)}
+            {/each}
           </svelte:element>
         {/if}
       {/if}
@@ -968,7 +970,9 @@
       <!-- the whole document — imported, drawn, and baked booleans — rendered declaratively from
            the tree in true document order (one representation, one z-order) -->
       <g class="artwork">
-        {#each renderTree as n, i (i)}{@render renderNode(n)}{/each}
+        {#each renderTree as n, i (i)}
+          {@render renderNode(n)}
+        {/each}
       </g>
     </g>
     <Overlay elementFrame={elBox?.frame ?? null} />
@@ -1022,8 +1026,8 @@
      transparency grid; light/dark are absolute surfaces, independent of the UI
      theme, so an SVG can be checked on either. */
   .canvas-wrap[data-bg="checker"] {
-    background: repeating-conic-gradient(var(--halo-bg-light) 0% 25%, transparent 0% 50%) 50% / 20px
-      20px;
+    background:
+      repeating-conic-gradient(var(--halo-bg-light) 0% 25%, transparent 0% 50%) 50% / 20px 20px;
     background-color: var(--halo-bg-main);
   }
 

@@ -123,8 +123,12 @@
   <div class="head">
     <span class="status {sync.status}" title="live sync">{sync.status}</span>
   </div>
-  {#if error}<p class="err">{error}</p>{/if}
-  {#if sync.error}<p class="err">{sync.error}</p>{/if}
+  {#if error}
+    <p class="err">{error}</p>
+  {/if}
+  {#if sync.error}
+    <p class="err">{sync.error}</p>
+  {/if}
   <ul class="list">
     {#each projects as p (p.id)}
       <li>
@@ -153,7 +157,9 @@
         {/if}
       </li>
     {/each}
-    {#if projects.length === 0 && !error}<li class="empty">no projects yet</li>{/if}
+    {#if projects.length === 0 && !error}
+      <li class="empty">no projects yet</li>
+    {/if}
   </ul>
   <div class="actions">
     <button onclick={create}>new</button>

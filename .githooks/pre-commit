@@ -19,9 +19,8 @@ while IFS= read -r f; do
 done <<<"$staged"
 
 if [ "$run_front" = 1 ]; then
-	echo "pre-commit: frontend (lint + format)"
+	echo "pre-commit: frontend (biome check: lint + format)"
 	cd frontend
 	# Vendored yarn (no corepack), invoked via node.
 	node .yarn/releases/yarn-*.cjs lint
-	node .yarn/releases/yarn-*.cjs format
 fi

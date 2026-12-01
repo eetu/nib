@@ -67,7 +67,7 @@ build: opt-core
 backend: build
     cd backend && NIB_DEV_AUTH=1 bacon --headless -j run
 
-# Typecheck + lint + format check.
+# Typecheck + Biome (lint + format check).
 validate:
     cd frontend && node .yarn/releases/yarn-*.cjs validate
 
@@ -81,4 +81,4 @@ test-e2e: build
 
 # Autofix lint + format.
 fix:
-    cd frontend && node .yarn/releases/yarn-*.cjs lint:fix && node .yarn/releases/yarn-*.cjs format:fix
+    cd frontend && node .yarn/releases/yarn-*.cjs lint:fix

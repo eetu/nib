@@ -19,7 +19,7 @@ import type { Point } from "$lib/model/types";
 import { editor } from "$lib/stores/document.svelte";
 
 import { snapshotTargets } from "./shape-util";
-import { distortSubpaths, toFrame, type TransformHandle } from "./transform";
+import { distortSubpaths, type TransformHandle, toFrame } from "./transform";
 import type { DragSession, Tool } from "./types";
 
 type Bounds = { minX: number; minY: number; maxX: number; maxY: number };

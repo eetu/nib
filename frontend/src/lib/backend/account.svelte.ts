@@ -5,7 +5,7 @@
 // `error` is reserved for *real* failures: an unauthenticated call redirects to the login flow
 // from inside the client, so reaching the catch here means the backend is actually unreachable.
 
-import { type Me, me as fetchMe, rotateToken } from "$lib/backend/client";
+import { me as fetchMe, type Me, rotateToken } from "$lib/backend/client";
 import { setBackendToken } from "$lib/stores/settings.svelte";
 
 class Account {

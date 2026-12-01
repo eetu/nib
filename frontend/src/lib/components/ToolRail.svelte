@@ -49,7 +49,9 @@
 
 <div class="rail">
   {#each groups as group, gi (group.name)}
-    {#if gi > 0}<div class="sep"></div>{/if}
+    {#if gi > 0}
+      <div class="sep"></div>
+    {/if}
     {#if isFlyout(group)}
       {@const shown = group.tools.find((t) => t.id === tools.subject) ?? group.tools[0]}
       <div class="flyout-anchor">

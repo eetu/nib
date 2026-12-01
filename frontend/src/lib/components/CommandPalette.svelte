@@ -224,7 +224,9 @@
           </button>
         </li>
       {/each}
-      {#if filtered.length === 0}<li class="none">no matches</li>{/if}
+      {#if filtered.length === 0}
+        <li class="none">no matches</li>
+      {/if}
     </ul>
   </div>
 </Modal>

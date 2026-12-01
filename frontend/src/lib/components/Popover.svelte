@@ -44,9 +44,7 @@
     <Icon size={18} />
   </button>
   {#if open}
-    <div class="panel" class:right={align === "right"} role="menu">
-      {@render children()}
-    </div>
+    <div class="panel" class:right={align === "right"} role="menu"> {@render children()} </div>
   {/if}
 </div>
 

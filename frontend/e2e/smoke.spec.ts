@@ -305,8 +305,9 @@ test("the tilt tool leans a shape by its edge, pinning the opposite one", async 
   await expect(page.locator("svg.canvas g.overlay circle.rotate-knob")).toHaveCount(0);
   // Anchors stay hidden too: a shape's own nodes would otherwise shadow the very handles this
   // tool grabs (on an ellipse they sit exactly on them).
-  await expect(page.locator("svg.canvas g.overlay circle.anchor, svg.canvas g.overlay rect.anchor"))
-    .toHaveCount(0);
+  await expect(
+    page.locator("svg.canvas g.overlay circle.anchor, svg.canvas g.overlay rect.anchor"),
+  ).toHaveCount(0);
 
   const path = page.locator("svg.canvas g.artwork path").first();
   const before = await path.getAttribute("d");
@@ -778,7 +779,9 @@ test("basic UI level hides advanced tools; advanced restores them", async ({ pag
   expect(errors, `console/page errors:\n${errors.join("\n")}`).toEqual([]);
 });
 
-test("first run shows the interface chooser; picking basic applies + persists", async ({ page }) => {
+test("first run shows the interface chooser; picking basic applies + persists", async ({
+  page,
+}) => {
   const errors: string[] = [];
   page.on("pageerror", (e) => errors.push(String(e)));
   page.on("console", (m) => {
@@ -1187,9 +1190,9 @@ test("the eyedropper's loupe reads the colour under the cursor", async ({ page }
   // Taking the colour puts it away.
   await page.mouse.click(box.x + box.width * 0.45, box.y + box.height * 0.68);
   await expect(card).toHaveCount(0);
-  await expect(
-    page.locator(".paint").filter({ hasText: "fill" }).locator("input.hex"),
-  ).toHaveValue("#d63a2c");
+  await expect(page.locator(".paint").filter({ hasText: "fill" }).locator("input.hex")).toHaveValue(
+    "#d63a2c",
+  );
 });
 
 test("an unfilled shape on top doesn't answer for the scene underneath", async ({ page }) => {
@@ -1523,7 +1526,10 @@ test("the colour picker has an alpha channel (fill becomes 8-digit hex)", async 
   await page.locator(".layerlist .row-btn").first().click();
 
   // The fill paint's colour picker exposes an alpha slider; setting it makes the fill 8-digit hex.
-  const alpha = page.locator(".paint").filter({ hasText: "fill" }).locator('.alpha input[type="range"]');
+  const alpha = page
+    .locator(".paint")
+    .filter({ hasText: "fill" })
+    .locator('.alpha input[type="range"]');
   await expect(alpha).toBeVisible();
   await alpha.fill("50");
   await expect(page.locator("svg.canvas g.artwork path").first()).toHaveAttribute(
@@ -1647,7 +1653,9 @@ test("editing the SOURCE drawer re-parses the document", async ({ page }) => {
   await page.locator("header").getByRole("button", { name: "paste svg", exact: true }).click();
   await page
     .locator("textarea")
-    .fill(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100"><rect x="0" y="0" width="20" height="20"/></svg>`);
+    .fill(
+      `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100"><rect x="0" y="0" width="20" height="20"/></svg>`,
+    );
   await page.keyboard.press("Meta+Enter");
   await expect(page.locator("svg.canvas g.artwork path")).toHaveCount(1);
 
@@ -1655,7 +1663,9 @@ test("editing the SOURCE drawer re-parses the document", async ({ page }) => {
   await page.getByRole("button", { name: "source" }).click();
   await page
     .locator(".sourceview textarea")
-    .fill(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100"><rect x="0" y="0" width="20" height="20"/><rect x="40" y="0" width="20" height="20"/></svg>`);
+    .fill(
+      `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100"><rect x="0" y="0" width="20" height="20"/><rect x="40" y="0" width="20" height="20"/></svg>`,
+    );
   await page.locator(".sourceview .apply").click();
   await expect(page.locator("svg.canvas g.artwork path")).toHaveCount(2);
 
@@ -1676,7 +1686,9 @@ test("flattening a live boolean group renders its operands again", async ({ page
   await page.locator("header").getByRole("button", { name: "paste svg", exact: true }).click();
   await page
     .locator("textarea")
-    .fill(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 120 120"><path d="M10 10 H70 V70 H10 Z" fill="#3b82f6"/><path d="M50 50 H110 V110 H50 Z" fill="#ef4444"/></svg>`);
+    .fill(
+      `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 120 120"><path d="M10 10 H70 V70 H10 Z" fill="#3b82f6"/><path d="M50 50 H110 V110 H50 Z" fill="#ef4444"/></svg>`,
+    );
   await page.keyboard.press("Meta+Enter");
   await page.keyboard.press("v");
 
@@ -1862,7 +1874,11 @@ test("a selected <text> can be resized + rotated with the transform box", async 
   await page.mouse.move(knob.x + 40, knob.y + 25, { steps: 6 });
   await page.mouse.up();
   const tr = (await t.getAttribute("transform")) ?? "";
-  const m = tr.match(/matrix\(([^)]+)\)/)?.[1].split(/[\s,]+/).map(Number) ?? [];
+  const m =
+    tr
+      .match(/matrix\(([^)]+)\)/)?.[1]
+      .split(/[\s,]+/)
+      .map(Number) ?? [];
   expect(Math.abs(m[1] ?? 0) + Math.abs(m[2] ?? 0)).toBeGreaterThan(0.01);
 
   expect(errors, `console/page errors:\n${errors.join("\n")}`).toEqual([]);
@@ -1948,7 +1964,7 @@ test("nested groups: group a selection into a <g>, then ungroup", async ({ page 
   // Export carries the nested <g> wrapping both rects.
   await page.getByRole("button", { name: "source" }).click();
   const src1 = await page.locator(".sourceview textarea").inputValue();
-  expect(src1).toContain("<g id=\"group 1\">");
+  expect(src1).toContain('<g id="group 1">');
   expect(src1.match(/<rect/g)?.length).toBe(2);
 
   // Ungroup via the group header's context menu → the group dissolves.
@@ -1956,7 +1972,7 @@ test("nested groups: group a selection into a <g>, then ungroup", async ({ page 
   await page.getByRole("menuitem", { name: "ungroup" }).click();
   await expect(page.locator(".layerlist .grouphead")).toHaveCount(0);
   const src2 = await page.locator(".sourceview textarea").inputValue();
-  expect(src2).not.toContain("<g id=\"group 1\"");
+  expect(src2).not.toContain('<g id="group 1"');
 
   expect(errors, `console/page errors:\n${errors.join("\n")}`).toEqual([]);
 });
@@ -2093,7 +2109,10 @@ test("clicking a filled shape's interior selects it (fill hit-test)", async ({ p
     .filter({ hasText: "cap" })
     .getByRole("button", { name: "round" })
     .click();
-  await expect(page.locator("svg.canvas g.artwork path")).toHaveAttribute("stroke-linecap", "round");
+  await expect(page.locator("svg.canvas g.artwork path")).toHaveAttribute(
+    "stroke-linecap",
+    "round",
+  );
 
   expect(errors, `console/page errors:\n${errors.join("\n")}`).toEqual([]);
 });
@@ -2327,7 +2346,10 @@ test("pen closes the loop on a click at the start node, even with snap off", asy
   await page.keyboard.press("p"); // pen tool
   const box = await page.locator("svg.canvas").boundingBox();
   if (!box) throw new Error("canvas has no bounding box");
-  const at = (fx: number, fy: number) => ({ x: box.x + box.width * fx, y: box.y + box.height * fy });
+  const at = (fx: number, fy: number) => ({
+    x: box.x + box.width * fx,
+    y: box.y + box.height * fy,
+  });
   const start = at(0.4, 0.32); // node 0 — a corner (plain click, no handles)
 
   await page.mouse.click(start.x, start.y);
@@ -2470,14 +2492,18 @@ test("with nothing selected the panel shows the document, and its canvas is edit
 
   // Untouched, export grows the box so the overhang isn't clipped elsewhere.
   await page.getByRole("button", { name: "source" }).click();
-  expect(await page.locator(".sourceview textarea").inputValue()).toContain('viewBox="0 0 140 100"');
+  expect(await page.locator(".sourceview textarea").inputValue()).toContain(
+    'viewBox="0 0 140 100"',
+  );
   await page.getByRole("button", { name: "source" }).click();
 
   // Setting a size crops instead: the canvas is what was asked for.
   await page.getByLabel("canvas width").fill("120");
   await page.getByLabel("canvas width").press("Enter");
   await page.getByRole("button", { name: "source" }).click();
-  expect(await page.locator(".sourceview textarea").inputValue()).toContain('viewBox="0 0 120 100"');
+  expect(await page.locator(".sourceview textarea").inputValue()).toContain(
+    'viewBox="0 0 120 100"',
+  );
   await page.getByRole("button", { name: "source" }).click();
 
   // And it fits to the artwork on request — the other half of "canvas size".
@@ -2669,85 +2695,82 @@ test("dragging a text nested in a scaled group tracks the cursor 1:1", async ({ 
 // rather than held as the live `consolidate().matrix` view — Firefox mutates that object as the
 // transform attribute is written, so composing onto it made each pointermove build on the previous
 // frame. A move accelerated away from the cursor and a rotate spun far past the knob.
-test(
-  "moving and rotating an already-transformed text tracks the cursor",
-  { tag: "@cross" },
-  async ({ page }) => {
-    await page.goto("/");
-    await expect(page.locator("html")).toHaveAttribute("data-core-version", /\d+\.\d+\.\d+/, {
-      timeout: 30_000,
-    });
+test("moving and rotating an already-transformed text tracks the cursor", {
+  tag: "@cross",
+}, async ({ page }) => {
+  await page.goto("/");
+  await expect(page.locator("html")).toHaveAttribute("data-core-version", /\d+\.\d+\.\d+/, {
+    timeout: 30_000,
+  });
 
-    await page.locator("header").getByRole("button", { name: "paste svg", exact: true }).click();
-    await page
-      .locator("textarea")
-      .fill(
-        `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100"><text transform="translate(20 40)" font-size="10" fill="#000">Hello</text></svg>`,
-      );
-    await page.keyboard.press("Meta+Enter");
-    await page.keyboard.press("v");
-    const label = page.locator("svg.canvas text[data-uid]");
-    await expect(label).toBeAttached();
+  await page.locator("header").getByRole("button", { name: "paste svg", exact: true }).click();
+  await page
+    .locator("textarea")
+    .fill(
+      `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100"><text transform="translate(20 40)" font-size="10" fill="#000">Hello</text></svg>`,
+    );
+  await page.keyboard.press("Meta+Enter");
+  await page.keyboard.press("v");
+  const label = page.locator("svg.canvas text[data-uid]");
+  await expect(label).toBeAttached();
 
-    // Client rects read in-page, not via Playwright's boundingBox: the mouse drives client
-    // coordinates and the editor measures the element the same way, and the two disagree in WebKit.
-    const rectOf = (l: typeof label) => l.evaluate((el) => el.getBoundingClientRect().toJSON());
+  // Client rects read in-page, not via Playwright's boundingBox: the mouse drives client
+  // coordinates and the editor measures the element the same way, and the two disagree in WebKit.
+  const rectOf = (l: typeof label) => l.evaluate((el) => el.getBoundingClientRect().toJSON());
 
-    const before = await rectOf(label);
-    // Selecting a label needs the pointer on painted ink, and a <text>'s client rect is roomier
-    // than its glyphs (by different amounts per engine), so probe for a point that actually hits.
-    const ink = await page.evaluate((r) => {
-      for (let fy = 0.2; fy < 0.9; fy += 0.1)
-        for (let fx = 0.05; fx < 0.9; fx += 0.05) {
-          const x = r.x + r.width * fx;
-          const y = r.y + r.height * fy;
-          if (document.elementFromPoint(x, y)?.closest("text[data-uid]")) return { x, y };
-        }
-      return null;
-    }, before);
-    if (!ink) throw new Error("no point on the label's glyphs");
-    const gx = ink.x;
-    const gy = ink.y;
-    await page.mouse.click(gx, gy);
-    await expect(page.locator("svg.canvas g.overlay polygon.sel-box")).toBeAttached();
-    // Past the double-click interval, else the drag's mousedown reads as a double-click and opens
-    // the inline label editor instead.
-    await page.waitForTimeout(600);
-    await page.mouse.move(gx, gy);
-    await page.mouse.down();
-    await page.mouse.move(gx + 20, gy, { steps: 4 });
-    await page.mouse.move(gx + 40, gy, { steps: 4 });
-    await page.mouse.move(gx + 60, gy, { steps: 4 });
-    await page.mouse.up();
+  const before = await rectOf(label);
+  // Selecting a label needs the pointer on painted ink, and a <text>'s client rect is roomier
+  // than its glyphs (by different amounts per engine), so probe for a point that actually hits.
+  const ink = await page.evaluate((r) => {
+    for (let fy = 0.2; fy < 0.9; fy += 0.1)
+      for (let fx = 0.05; fx < 0.9; fx += 0.05) {
+        const x = r.x + r.width * fx;
+        const y = r.y + r.height * fy;
+        if (document.elementFromPoint(x, y)?.closest("text[data-uid]")) return { x, y };
+      }
+    return null;
+  }, before);
+  if (!ink) throw new Error("no point on the label's glyphs");
+  const gx = ink.x;
+  const gy = ink.y;
+  await page.mouse.click(gx, gy);
+  await expect(page.locator("svg.canvas g.overlay polygon.sel-box")).toBeAttached();
+  // Past the double-click interval, else the drag's mousedown reads as a double-click and opens
+  // the inline label editor instead.
+  await page.waitForTimeout(600);
+  await page.mouse.move(gx, gy);
+  await page.mouse.down();
+  await page.mouse.move(gx + 20, gy, { steps: 4 });
+  await page.mouse.move(gx + 40, gy, { steps: 4 });
+  await page.mouse.move(gx + 60, gy, { steps: 4 });
+  await page.mouse.up();
 
-    const moved = await rectOf(label);
-    // 1:1 with the cursor: the third step compounded to ~120px before the fix.
-    expect(Math.abs(moved.x - before.x - 60)).toBeLessThanOrEqual(3);
-    expect(Math.abs(moved.y - before.y)).toBeLessThanOrEqual(3);
+  const moved = await rectOf(label);
+  // 1:1 with the cursor: the third step compounded to ~120px before the fix.
+  expect(Math.abs(moved.x - before.x - 60)).toBeLessThanOrEqual(3);
+  expect(Math.abs(moved.y - before.y)).toBeLessThanOrEqual(3);
 
-    // Rotate: the label turns by exactly the angle the knob was dragged through, around the box
-    // centre. Pre-fix each pointermove composed onto the previous frame, so the angle compounded.
-    const cx = moved.x + moved.width / 2;
-    const cy = moved.y + moved.height / 2;
-    const knob = await rectOf(page.locator("svg.canvas g.overlay circle.rotate-knob"));
-    const kx = knob.x + knob.width / 2;
-    const ky = knob.y + knob.height / 2;
-    await page.mouse.move(kx, ky);
-    await page.mouse.down();
-    await page.mouse.move(kx + 10, ky + 4, { steps: 3 });
-    await page.mouse.move(kx + 20, ky + 12, { steps: 3 });
-    await page.mouse.move(kx + 30, ky + 20, { steps: 3 });
-    await page.mouse.up();
+  // Rotate: the label turns by exactly the angle the knob was dragged through, around the box
+  // centre. Pre-fix each pointermove composed onto the previous frame, so the angle compounded.
+  const cx = moved.x + moved.width / 2;
+  const cy = moved.y + moved.height / 2;
+  const knob = await rectOf(page.locator("svg.canvas g.overlay circle.rotate-knob"));
+  const kx = knob.x + knob.width / 2;
+  const ky = knob.y + knob.height / 2;
+  await page.mouse.move(kx, ky);
+  await page.mouse.down();
+  await page.mouse.move(kx + 10, ky + 4, { steps: 3 });
+  await page.mouse.move(kx + 20, ky + 12, { steps: 3 });
+  await page.mouse.move(kx + 30, ky + 20, { steps: 3 });
+  await page.mouse.up();
 
-    const deg = (rad: number) => (rad * 180) / Math.PI;
-    const dragged =
-      deg(Math.atan2(ky + 20 - cy, kx + 30 - cx)) - deg(Math.atan2(ky - cy, kx - cx));
-    const matrix = await label.evaluate((el) => el.getAttribute("transform") ?? "");
-    const [, a, b] = matrix.match(/matrix\(\s*([-\d.]+)[\s,]+([-\d.]+)/) ?? [];
-    const turned = deg(Math.atan2(Number(b), Number(a)));
-    expect(Math.abs(turned - dragged)).toBeLessThanOrEqual(2);
-  },
-);
+  const deg = (rad: number) => (rad * 180) / Math.PI;
+  const dragged = deg(Math.atan2(ky + 20 - cy, kx + 30 - cx)) - deg(Math.atan2(ky - cy, kx - cx));
+  const matrix = await label.evaluate((el) => el.getAttribute("transform") ?? "");
+  const [, a, b] = matrix.match(/matrix\(\s*([-\d.]+)[\s,]+([-\d.]+)/) ?? [];
+  const turned = deg(Math.atan2(Number(b), Number(a)));
+  expect(Math.abs(turned - dragged)).toBeLessThanOrEqual(2);
+});
 
 // A real outline font off the host, for the text-outlining test. Font files can't be checked into
 // the repo (licences, megabytes), so the test uses whatever the machine has and skips where a
@@ -2767,90 +2790,88 @@ function systemFontPath(): string | null {
 // can't be node-edited or boolean'd, and it renders wrong wherever the font is missing. Converting
 // it to outlines is the escape hatch: shaped glyphs (rustybuzz, in the core) become an ordinary
 // editable path.
-test(
-  "converts a text label into an editable outlined path",
-  { tag: "@cross" },
-  async ({ page }) => {
-    const fontPath = systemFontPath();
-    test.skip(!fontPath, "no system font on this machine to outline with");
+test("converts a text label into an editable outlined path", { tag: "@cross" }, async ({
+  page,
+}) => {
+  const fontPath = systemFontPath();
+  test.skip(!fontPath, "no system font on this machine to outline with");
 
-    const errors: string[] = [];
-    page.on("pageerror", (e) => errors.push(String(e)));
+  const errors: string[] = [];
+  page.on("pageerror", (e) => errors.push(String(e)));
 
-    // Force the file-picker path: where the Local Font Access API exists it would answer first, and
-    // this test is about the fallback every other browser takes anyway.
-    await page.addInitScript(() => {
-      delete (window as unknown as { queryLocalFonts?: unknown }).queryLocalFonts;
-    });
+  // Force the file-picker path: where the Local Font Access API exists it would answer first, and
+  // this test is about the fallback every other browser takes anyway.
+  await page.addInitScript(() => {
+    delete (window as unknown as { queryLocalFonts?: unknown }).queryLocalFonts;
+  });
 
-    await page.goto("/");
-    await expect(page.locator("html")).toHaveAttribute("data-core-version", /\d+\.\d+\.\d+/, {
-      timeout: 30_000,
-    });
+  await page.goto("/");
+  await expect(page.locator("html")).toHaveAttribute("data-core-version", /\d+\.\d+\.\d+/, {
+    timeout: 30_000,
+  });
 
-    await page.locator("header").getByRole("button", { name: "paste svg", exact: true }).click();
-    await page
-      .locator("textarea")
-      .fill(
-        `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100"><text x="10" y="60" font-size="40" fill="#111111">Hi</text></svg>`,
-      );
-    await page.keyboard.press("Meta+Enter");
-    await page.keyboard.press("v");
-    await expect(page.locator("svg.canvas g.artwork text")).toHaveCount(1);
-    await expect(page.locator("svg.canvas g.artwork path")).toHaveCount(0);
+  await page.locator("header").getByRole("button", { name: "paste svg", exact: true }).click();
+  await page
+    .locator("textarea")
+    .fill(
+      `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100"><text x="10" y="60" font-size="40" fill="#111111">Hi</text></svg>`,
+    );
+  await page.keyboard.press("Meta+Enter");
+  await page.keyboard.press("v");
+  await expect(page.locator("svg.canvas g.artwork text")).toHaveCount(1);
+  await expect(page.locator("svg.canvas g.artwork path")).toHaveCount(0);
 
-    // Select the label on canvas — on its glyphs, since the client rect is roomier than the ink.
-    const label = page.locator("svg.canvas text[data-uid]");
-    const box = await label.evaluate((el) => el.getBoundingClientRect().toJSON());
-    const ink = await page.evaluate((r) => {
-      for (let fy = 0.2; fy < 0.9; fy += 0.1)
-        for (let fx = 0.05; fx < 0.9; fx += 0.05) {
-          const x = r.x + r.width * fx;
-          const y = r.y + r.height * fy;
-          if (document.elementFromPoint(x, y)?.closest("text[data-uid]")) return { x, y };
-        }
-      return null;
-    }, box);
-    if (!ink) throw new Error("no point on the glyphs");
-    await page.mouse.click(ink.x, ink.y);
+  // Select the label on canvas — on its glyphs, since the client rect is roomier than the ink.
+  const label = page.locator("svg.canvas text[data-uid]");
+  const box = await label.evaluate((el) => el.getBoundingClientRect().toJSON());
+  const ink = await page.evaluate((r) => {
+    for (let fy = 0.2; fy < 0.9; fy += 0.1)
+      for (let fx = 0.05; fx < 0.9; fx += 0.05) {
+        const x = r.x + r.width * fx;
+        const y = r.y + r.height * fy;
+        if (document.elementFromPoint(x, y)?.closest("text[data-uid]")) return { x, y };
+      }
+    return null;
+  }, box);
+  if (!ink) throw new Error("no point on the glyphs");
+  await page.mouse.click(ink.x, ink.y);
 
-    const [chooser] = await Promise.all([
-      page.waitForEvent("filechooser"),
-      page.getByRole("button", { name: "convert to outlines" }).click(),
-    ]);
-    await chooser.setFiles(fontPath as string);
+  const [chooser] = await Promise.all([
+    page.waitForEvent("filechooser"),
+    page.getByRole("button", { name: "convert to outlines" }).click(),
+  ]);
+  await chooser.setFiles(fontPath as string);
 
-    // The label is geometry now: a path in the artwork, no <text> left.
-    await expect(page.locator("svg.canvas g.artwork path")).toHaveCount(1);
-    await expect(page.locator("svg.canvas g.artwork text")).toHaveCount(0);
-    const d = await page.locator("svg.canvas g.artwork path").getAttribute("d");
-    expect(d?.length ?? 0).toBeGreaterThan(50);
+  // The label is geometry now: a path in the artwork, no <text> left.
+  await expect(page.locator("svg.canvas g.artwork path")).toHaveCount(1);
+  await expect(page.locator("svg.canvas g.artwork text")).toHaveCount(0);
+  const d = await page.locator("svg.canvas g.artwork path").getAttribute("d");
+  expect(d?.length ?? 0).toBeGreaterThan(50);
 
-    // …and an ordinary editable shape: double-click drills into node editing. (The glyphs sit inside
-    // the label's old client rect — a `<text>` box includes side bearing — so re-probe for ink.)
-    const pathBox = await page
-      .locator("svg.canvas g.artwork path")
-      .evaluate((el) => el.getBoundingClientRect().toJSON());
-    const glyph = await page.evaluate((r) => {
-      for (let fy = 0.1; fy < 0.95; fy += 0.05)
-        for (let fx = 0.02; fx < 0.95; fx += 0.02) {
-          const x = r.x + r.width * fx;
-          const y = r.y + r.height * fy;
-          if (document.elementFromPoint(x, y)?.closest("path[data-uid]")) return { x, y };
-        }
-      return null;
-    }, pathBox);
-    if (!glyph) throw new Error("no point on the outlined glyphs");
-    await page.mouse.dblclick(glyph.x, glyph.y);
-    await expect(page.locator("svg.canvas g.overlay .anchor").first()).toBeAttached();
+  // …and an ordinary editable shape: double-click drills into node editing. (The glyphs sit inside
+  // the label's old client rect — a `<text>` box includes side bearing — so re-probe for ink.)
+  const pathBox = await page
+    .locator("svg.canvas g.artwork path")
+    .evaluate((el) => el.getBoundingClientRect().toJSON());
+  const glyph = await page.evaluate((r) => {
+    for (let fy = 0.1; fy < 0.95; fy += 0.05)
+      for (let fx = 0.02; fx < 0.95; fx += 0.02) {
+        const x = r.x + r.width * fx;
+        const y = r.y + r.height * fy;
+        if (document.elementFromPoint(x, y)?.closest("path[data-uid]")) return { x, y };
+      }
+    return null;
+  }, pathBox);
+  if (!glyph) throw new Error("no point on the outlined glyphs");
+  await page.mouse.dblclick(glyph.x, glyph.y);
+  await expect(page.locator("svg.canvas g.overlay .anchor").first()).toBeAttached();
 
-    // Undo brings the words back — destructive, but not a one-way door.
-    await page.keyboard.press("Meta+z");
-    await expect(page.locator("svg.canvas g.artwork text")).toHaveCount(1);
+  // Undo brings the words back — destructive, but not a one-way door.
+  await page.keyboard.press("Meta+z");
+  await expect(page.locator("svg.canvas g.artwork text")).toHaveCount(1);
 
-    expect(errors, `page errors:\n${errors.join("\n")}`).toEqual([]);
-  },
-);
+  expect(errors, `page errors:\n${errors.join("\n")}`).toEqual([]);
+});
 
 // Outlining a label whose family the machine doesn't have still works — some face answers — but
 // the letterforms then aren't the ones the document described. That has to be said out loud, or
@@ -2977,43 +2998,41 @@ test("outlines a multi-line tspan label as separate lines", async ({ page }) => 
 // therefore go quiet for the duration of a gesture and come back with the next still frame.
 //
 // Frame rates are too machine-dependent to assert, so this pins the mechanism instead.
-test(
-  "filters go quiet while the view moves, and come back when it stops",
-  { tag: "@cross" },
-  async ({ page }) => {
-    await page.goto("/");
-    await expect(page.locator("html")).toHaveAttribute("data-core-version", /\d+\.\d+\.\d+/, {
-      timeout: 30_000,
-    });
+test("filters go quiet while the view moves, and come back when it stops", {
+  tag: "@cross",
+}, async ({ page }) => {
+  await page.goto("/");
+  await expect(page.locator("html")).toHaveAttribute("data-core-version", /\d+\.\d+\.\d+/, {
+    timeout: 30_000,
+  });
 
-    await page.locator("header").getByRole("button", { name: "paste svg", exact: true }).click();
-    await page
-      .locator("textarea")
-      .fill(
-        `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100"><defs><filter id="sh"><feDropShadow dx="1" dy="1" stdDeviation="1.5"/></filter></defs><rect x="20" y="20" width="40" height="40" fill="#3b82f6" filter="url(#sh)"/></svg>`,
-      );
-    await page.keyboard.press("Meta+Enter");
+  await page.locator("header").getByRole("button", { name: "paste svg", exact: true }).click();
+  await page
+    .locator("textarea")
+    .fill(
+      `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100"><defs><filter id="sh"><feDropShadow dx="1" dy="1" stdDeviation="1.5"/></filter></defs><rect x="20" y="20" width="40" height="40" fill="#3b82f6" filter="url(#sh)"/></svg>`,
+    );
+  await page.keyboard.press("Meta+Enter");
 
-    const scene = page.locator("svg.canvas g.scene");
-    const shape = page.locator("svg.canvas g.artwork [filter]");
-    await expect(shape).toBeAttached();
+  const scene = page.locator("svg.canvas g.scene");
+  const shape = page.locator("svg.canvas g.artwork [filter]");
+  await expect(shape).toBeAttached();
 
-    // At rest the document paints as authored.
-    await expect(scene).not.toHaveClass(/interacting/);
-    expect(await shape.evaluate((el) => getComputedStyle(el).filter)).toContain("#sh");
+  // At rest the document paints as authored.
+  await expect(scene).not.toHaveClass(/interacting/);
+  expect(await shape.evaluate((el) => getComputedStyle(el).filter)).toContain("#sh");
 
-    // Panning by wheel is a gesture even though it never reaches the gesture machine.
-    const box = (await page.locator("svg.canvas").boundingBox())!;
-    await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
-    await page.mouse.wheel(0, 60);
-    await expect(scene).toHaveClass(/interacting/);
-    expect(await shape.evaluate((el) => getComputedStyle(el).filter)).toBe("none");
+  // Panning by wheel is a gesture even though it never reaches the gesture machine.
+  const box = (await page.locator("svg.canvas").boundingBox())!;
+  await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+  await page.mouse.wheel(0, 60);
+  await expect(scene).toHaveClass(/interacting/);
+  expect(await shape.evaluate((el) => getComputedStyle(el).filter)).toBe("none");
 
-    // …and the accurate frame returns once the wheel stops.
-    await expect(scene).not.toHaveClass(/interacting/, { timeout: 2000 });
-    expect(await shape.evaluate((el) => getComputedStyle(el).filter)).toContain("#sh");
-  },
-);
+  // …and the accurate frame returns once the wheel stops.
+  await expect(scene).not.toHaveClass(/interacting/, { timeout: 2000 });
+  expect(await shape.evaluate((el) => getComputedStyle(el).filter)).toContain("#sh");
+});
 
 // The rotate tool exists for the one turn the select tool's box can't do: swinging a shape around
 // a point that isn't its own centre. So the test is exactly that difference — a rotation about a
@@ -3092,12 +3111,10 @@ test("the selection box turns with the shape, and stays turned", async ({ page }
     timeout: 30_000,
   });
   await page.locator("header").getByRole("button", { name: "paste svg", exact: true }).click();
-  await page
-    .locator("textarea")
-    .fill(
-      // Deliberately wide and short: a square would hide the bug this pins.
-      `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100"><rect x="30" y="35" width="40" height="20" fill="#3b82f6"/></svg>`,
-    );
+  await page.locator("textarea").fill(
+    // Deliberately wide and short: a square would hide the bug this pins.
+    `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100"><rect x="30" y="35" width="40" height="20" fill="#3b82f6"/></svg>`,
+  );
   await page.keyboard.press("Meta+Enter");
   await page.keyboard.press("v");
 
@@ -3113,12 +3130,10 @@ test("the selection box turns with the shape, and stays turned", async ({ page }
   expect(rest.w).toBeGreaterThan(rest.h); // and wide
 
   // Grab the knob and swing about a quarter turn, holding the drag open.
-  const knob = await page
-    .locator("svg.canvas g.overlay circle.rotate-knob")
-    .evaluate((el) => {
-      const b = (el as SVGGraphicsElement).getBoundingClientRect();
-      return { x: b.x + b.width / 2, y: b.y + b.height / 2 };
-    });
+  const knob = await page.locator("svg.canvas g.overlay circle.rotate-knob").evaluate((el) => {
+    const b = (el as SVGGraphicsElement).getBoundingClientRect();
+    return { x: b.x + b.width / 2, y: b.y + b.height / 2 };
+  });
   await page.mouse.move(knob.x, knob.y);
   await page.mouse.down();
   await page.mouse.move(centre.x + 140, centre.y + 60, { steps: 6 });
@@ -3212,12 +3227,10 @@ test("a label's box turns as it rotates, and stays turned", async ({ page }) => 
   expect(Math.abs(rest.deg)).toBeLessThan(0.5);
   expect(rest.w).toBeGreaterThan(rest.h); // a line of text is wide
 
-  const knob = await page
-    .locator("svg.canvas g.overlay circle.rotate-knob")
-    .evaluate((el) => {
-      const b = (el as SVGGraphicsElement).getBoundingClientRect();
-      return { x: b.x + b.width / 2, y: b.y + b.height / 2 };
-    });
+  const knob = await page.locator("svg.canvas g.overlay circle.rotate-knob").evaluate((el) => {
+    const b = (el as SVGGraphicsElement).getBoundingClientRect();
+    return { x: b.x + b.width / 2, y: b.y + b.height / 2 };
+  });
   const centre = { x: rect.x + rect.width / 2, y: rect.y + rect.height / 2 };
   await page.mouse.move(knob.x, knob.y);
   await page.mouse.down();

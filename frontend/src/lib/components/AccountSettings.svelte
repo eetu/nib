@@ -94,8 +94,8 @@
     onchange={(e) => setBackendToken(e.currentTarget.value)}
   />
   <span class="setting-hint">
-    only needed when <b>backend url</b> is set: cross-origin the session cookie doesn't ride along, so
-    the live-sync socket has to carry a token instead.
+    only needed when <b>backend url</b> is set: cross-origin the session cookie doesn't ride along,
+    so the live-sync socket has to carry a token instead.
   </span>
 
   <span class="setting-label">backend url</span>
@@ -168,12 +168,12 @@
     font-size: 12px;
   }
 
+  .ghost:disabled {
+    opacity: 0.5;
+  }
+
   .ghost:hover:not(:disabled) {
     border-color: var(--halo-accent);
     color: var(--halo-accent);
-  }
-
-  .ghost:disabled {
-    opacity: 0.5;
   }
 </style>
