@@ -107,7 +107,11 @@
 <div class="sourceview" class:expanded>
   <div class="bar">
     <button class="toggle" onclick={() => (expanded = !expanded)}>
-      {#if expanded}<ChevronDown size={15} />{:else}<ChevronUp size={15} />{/if}
+      {#if expanded}
+        <ChevronDown size={15} />
+      {:else}
+        <ChevronUp size={15} />
+      {/if}
       source
     </button>
     {#if expanded && dirty}
@@ -126,18 +130,29 @@
       </button>
     {/if}
     <button class="copy" onclick={copy} disabled={!draft} class:ok={copied} aria-label="Copy SVG">
-      {#if copied}<Check size={14} />{:else}<Copy size={14} />{/if}
+      {#if copied}
+        <Check size={14} />
+      {:else}
+        <Copy size={14} />
+      {/if}
     </button>
   </div>
   {#if expanded}
-    <textarea class="src" bind:this={ta} value={draft} oninput={onInput} spellcheck="false"
+    <textarea
+      class="src"
+      bind:this={ta}
+      value={draft}
+      oninput={onInput}
+      spellcheck="false"
     ></textarea>
     {#if hasLiveBooleans}
       <p class="note" class:warn={dirty}>
         live booleans are baked to static paths here — applying edited source flattens them.
       </p>
     {/if}
-    {#if error}<p class="error">{error}</p>{/if}
+    {#if error}
+      <p class="error">{error}</p>
+    {/if}
   {/if}
 </div>
 

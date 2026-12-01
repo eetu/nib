@@ -51,7 +51,7 @@
     let h = m?.[1];
     if (!h || ![3, 4, 6, 8].includes(h.length)) return { base: "#888888", alpha: 1, hex: false };
     if (h.length === 3 || h.length === 4) h = [...h].map((c) => c + c).join(""); // expand shorthand
-    const base = "#" + h.slice(0, 6);
+    const base = `#${h.slice(0, 6)}`;
     const alpha = h.length === 8 ? parseInt(h.slice(6, 8), 16) / 255 : 1;
     return { base, alpha, hex: true };
   });
@@ -117,7 +117,9 @@
        (PaintInput, which puts it on the mode row above) used to get an empty 50px column for
        alignment — 56px of a 232px panel spent on nothing, which is why the row had no space for
        the eyedropper that belongs in it. -->
-  {#if showLabel}<span class="lbl">{label}</span>{/if}
+  {#if showLabel}
+    <span class="lbl">{label}</span>
+  {/if}
   <span class="swatch" class:none={isNone} style:background={swatchBg}>
     {#if editable}
       <input
@@ -214,8 +216,8 @@
 
   /* transparent checker for "none" */
   .swatch.none {
-    background: repeating-conic-gradient(var(--halo-off-bg) 0% 25%, transparent 0% 50%) 50% / 8px
-      8px;
+    background:
+      repeating-conic-gradient(var(--halo-off-bg) 0% 25%, transparent 0% 50%) 50% / 8px 8px;
     background-color: var(--halo-bg-main);
   }
 

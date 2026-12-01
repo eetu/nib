@@ -1,0 +1,25 @@
+{
+  "$schema": "./node_modules/@biomejs/biome/configuration_schema.json",
+  "extends": ["@anarkisti/biome-config/svelte"],
+  "files": {
+    "includes": [
+      "**",
+      "!node_modules",
+      "!.yarn",
+      "!.svelte-kit",
+      "!dist",
+      "!static",
+      "!test-results",
+      "!playwright-report"
+    ]
+  },
+  "linter": {
+    "rules": {
+      "nursery": {
+        "noSvelteAtHtmlTags": "error",
+        "useSvelteKitResolve": "error",
+        "useSvelteRequireEachKey": "error"
+      }
+    }
+  }
+}

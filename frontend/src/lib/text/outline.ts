@@ -73,7 +73,7 @@ function noticeSubstitution(info: TextInfo, font: LoadedFont): void {
  */
 export async function outlineText(uid: string, allowPrompt = true): Promise<boolean> {
   const info = editor.textInfo(uid);
-  if (!info || !info.text.trim()) {
+  if (!info?.text.trim()) {
     workspace.error = "nothing to outline — that isn't a label with words in it";
     return false;
   }

@@ -352,7 +352,8 @@
       <button
         class="combine-all"
         title="make compound path — one element, subpaths kept distinct"
-        onclick={() => editor.combinePaths()}>compound path</button
+        onclick={() => editor.combinePaths()}
+        >compound path</button
       >
     </section>
   {/if}
@@ -384,14 +385,16 @@
       {#if elTag === "image" || elAttr("width") || elAttr("height")}
         <div class="coords">
           <label
-            >w <input
+            >w
+            <input
               type="text"
               value={elAttr("width")}
               onchange={(e) => setElAttr("width", e)}
             /></label
           >
           <label
-            >h <input
+            >h
+            <input
               type="text"
               value={elAttr("height")}
               onchange={(e) => setElAttr("height", e)}
@@ -423,7 +426,8 @@
         </datalist>
         <div class="coords">
           <label
-            >size <input
+            >size
+            <input
               type="number"
               min="0"
               step="1"
@@ -432,7 +436,8 @@
             /></label
           >
           <label
-            >weight <input
+            >weight
+            <input
               type="text"
               placeholder="normal"
               spellcheck="false"
@@ -502,7 +507,8 @@
              these numbers at all. -->
         <div class="coords">
           <label
-            >x <input
+            >x
+            <input
               type="number"
               step="1"
               aria-label="canvas x"
@@ -511,7 +517,8 @@
             /></label
           >
           <label
-            >y <input
+            >y
+            <input
               type="number"
               step="1"
               aria-label="canvas y"
@@ -522,7 +529,8 @@
         </div>
         <div class="coords">
           <label
-            >w <input
+            >w
+            <input
               type="number"
               min="1"
               step="1"
@@ -532,7 +540,8 @@
             /></label
           >
           <label
-            >h <input
+            >h
+            <input
               type="number"
               min="1"
               step="1"
@@ -565,14 +574,16 @@
               class:ok={styleCopied}
               title={styleCopied ? "copied" : "copy style"}
               aria-label="copy style"
-              onclick={copyStyleWithFeedback}><Copy size={13} /></button
+              onclick={copyStyleWithFeedback}
+              ><Copy size={13} /></button
             >
             <button
               class="ghost-btn"
               title="paste style"
               aria-label="paste style"
               disabled={!editor.canPasteStyle}
-              onclick={() => editor.pasteStyle()}><PaintBucket size={13} /></button
+              onclick={() => editor.pasteStyle()}
+              ><PaintBucket size={13} /></button
             >
           </div>
         {/if}
@@ -675,31 +686,27 @@
       <div class="pairrow">
         <span class="rlbl">pos</span>
         <label
-          >x <input
-            type="text"
-            value={round(bounds.minX)}
-            onchange={(e) => setBBox("x", e)}
-          /></label
+          >x
+          <input type="text" value={round(bounds.minX)} onchange={(e) => setBBox("x", e)} /></label
         >
         <label
-          >y <input
-            type="text"
-            value={round(bounds.minY)}
-            onchange={(e) => setBBox("y", e)}
-          /></label
+          >y
+          <input type="text" value={round(bounds.minY)} onchange={(e) => setBBox("y", e)} /></label
         >
       </div>
       <div class="pairrow">
         <span class="rlbl">size</span>
         <label
-          >w <input
+          >w
+          <input
             type="text"
             value={round(bounds.maxX - bounds.minX)}
             onchange={(e) => setBBox("w", e)}
           /></label
         >
         <label
-          >h <input
+          >h
+          <input
             type="text"
             value={round(bounds.maxY - bounds.minY)}
             onchange={(e) => setBBox("h", e)}
@@ -712,7 +719,8 @@
         <button
           class="ghost-btn"
           title="rotate 90° counter-clockwise"
-          onclick={() => rotateQuick(-90)}>⟲</button
+          onclick={() => rotateQuick(-90)}
+          >⟲</button
         >
         <button class="ghost-btn" title="rotate 90° clockwise" onclick={() => rotateQuick(90)}
           >⟳</button
@@ -735,7 +743,8 @@
           <button
             class="combine-all"
             title="release compound — split subpaths into separate, individually styleable paths"
-            onclick={() => editor.releaseCompound()}>release compound</button
+            onclick={() => editor.releaseCompound()}
+            >release compound</button
           >
         {/if}
         <div class="offsetrow">
@@ -818,7 +827,8 @@
                 <button
                   class="stamp"
                   title="stamp an instance"
-                  onclick={() => editor.stampInstance(c.name)}>+ stamp</button
+                  onclick={() => editor.stampInstance(c.name)}
+                  >+ stamp</button
                 >
                 <button
                   class="del"
@@ -1040,11 +1050,6 @@
     font-size: 11px;
   }
 
-  .ghost-btn:hover:not(:disabled) {
-    border-color: var(--halo-accent);
-    color: var(--halo-accent);
-  }
-
   /* brief confirmation tint after copy-style */
   .ghost-btn.ok {
     border-color: var(--halo-connected);
@@ -1085,6 +1090,11 @@
 
   .offsetrow .ghost-btn {
     justify-content: center;
+  }
+
+  .ghost-btn:hover:not(:disabled) {
+    border-color: var(--halo-accent);
+    color: var(--halo-accent);
   }
 
   /* A paired row: a 50px leading label (.rlbl) + two axis-prefixed inputs sharing the rest, so
@@ -1295,11 +1305,6 @@
     color: var(--halo-text-muted);
   }
 
-  .arrange button:hover {
-    border-color: var(--halo-accent);
-    color: var(--halo-accent);
-  }
-
   /* boolean path ops (union / subtract / intersect / exclude) */
   .live-toggle {
     display: flex;
@@ -1326,6 +1331,7 @@
     font-size: 11px;
   }
 
+  .arrange button:hover,
   .combine button:hover {
     border-color: var(--halo-accent);
     color: var(--halo-accent);

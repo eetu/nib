@@ -302,7 +302,8 @@
                 onclick={() => {
                   editor.ensureBlank();
                   tools.set("pen");
-                }}>new drawing</button
+                }}
+                >new drawing</button
               >
               <button class="sample" onclick={() => workspace.importText(SAMPLE, "sample.svg")}
                 >load sample</button

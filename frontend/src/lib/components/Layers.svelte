@@ -153,7 +153,13 @@
     const uid = doc?.paths[index]?.uid;
     openMenu(e, name, [
       { label: "rename", run: () => startRename(index, name) },
-      { label: "duplicate", run: () => (editor.selectPath(index), editor.duplicateSelected()) },
+      {
+        label: "duplicate",
+        run: () => {
+          editor.selectPath(index);
+          editor.duplicateSelected();
+        },
+      },
       // Tree z-order needs a tree node; a drawn row that has none reorders by dragging instead,
       // and says so rather than hiding four verbs the row above it offers.
       {
@@ -194,7 +200,7 @@
   // A path's thumbnail fill/stroke: use its hex fill if any, else outline it in the accent.
   function thumbFill(p: PathElement): string {
     const f = p.attributes?.fill ?? p.styleOverride?.fill;
-    return f && f.startsWith("#") ? f : "none";
+    return f?.startsWith("#") ? f : "none";
   }
   function thumbStroke(p: PathElement): string {
     return thumbFill(p) === "none" ? "var(--halo-text-muted)" : "none";
@@ -277,7 +283,9 @@
     draggable={renaming !== index}
     ondragstart={(e) => onRowDragStart(uid, e)}
     ondragover={(e) => onRowDragOver(uid, false, e)}
-    ondragleave={() => (dropUid === uid ? (dropUid = null) : null)}
+    ondragleave={() => {
+      if (dropUid === uid) dropUid = null;
+    }}
     ondrop={onRowDrop}
     ondragend={onRowDragEnd}
     oncontextmenu={(e) => openPathMenu(e, index, p.id)}
@@ -333,7 +341,11 @@
       aria-label="toggle lock"
       onclick={() => editor.setPathLocked(index, !p.locked)}
     >
-      {#if p.locked}<Lock size={13} />{:else}<LockOpen size={13} />{/if}
+      {#if p.locked}
+        <Lock size={13} />
+      {:else}
+        <LockOpen size={13} />
+      {/if}
     </button>
     <button
       class="eye"
@@ -341,7 +353,11 @@
       aria-label="toggle visibility"
       onclick={() => editor.setPathHidden(index, !p.hidden)}
     >
-      {#if p.hidden}<EyeOff size={13} />{:else}<Eye size={13} />{/if}
+      {#if p.hidden}
+        <EyeOff size={13} />
+      {:else}
+        <Eye size={13} />
+      {/if}
     </button>
   </li>
 {/snippet}
@@ -363,15 +379,19 @@
         draggable="true"
         ondragstart={(e) => onRowDragStart(n.uid, e)}
         ondragover={(e) => onRowDragOver(n.uid, true, e)}
-        ondragleave={() => (dropUid === n.uid ? (dropUid = null) : null)}
+        ondragleave={() => {
+          if (dropUid === n.uid) dropUid = null;
+        }}
         ondrop={onRowDrop}
         ondragend={onRowDragEnd}
         oncontextmenu={(e) => openTreeGroupMenu(e, n)}
       >
         <button class="chev" aria-label="collapse group" onclick={() => toggleCollapse(n.uid)}>
-          {#if collapsed.includes(n.uid)}<ChevronRight size={13} />{:else}<ChevronDown
-              size={13}
-            />{/if}
+          {#if collapsed.includes(n.uid)}
+            <ChevronRight size={13} />
+          {:else}
+            <ChevronDown size={13} />
+          {/if}
         </button>
         {#if renamingGroup === n.uid}
           <input
@@ -389,7 +409,8 @@
           <span
             class="lname"
             ondblclick={() => startGroupRename(n.uid, treeName(n))}
-            title="double-click to rename · right-click for group actions">{treeName(n)}</span
+            title="double-click to rename · right-click for group actions"
+            >{treeName(n)}</span
           >
         {/if}
         {#if n.booleanOp}
@@ -403,11 +424,17 @@
           aria-label="toggle group visibility"
           onclick={() => editor.setNodeHidden(n.uid, !n.hidden)}
         >
-          {#if n.hidden}<EyeOff size={13} />{:else}<Eye size={13} />{/if}
+          {#if n.hidden}
+            <EyeOff size={13} />
+          {:else}
+            <Eye size={13} />
+          {/if}
         </button>
       </li>
       {#if !collapsed.includes(n.uid)}
-        {#each [...n.children].reverse() as c, i (i)}{@render treeRow(c, depth + 1)}{/each}
+        {#each [...n.children].reverse() as c, i (i)}
+          {@render treeRow(c, depth + 1)}
+        {/each}
       {/if}
     {:else if kind === "leaf"}
       <li
@@ -418,7 +445,9 @@
         draggable="true"
         ondragstart={(e) => onRowDragStart(n.uid, e)}
         ondragover={(e) => onRowDragOver(n.uid, false, e)}
-        ondragleave={() => (dropUid === n.uid ? (dropUid = null) : null)}
+        ondragleave={() => {
+          if (dropUid === n.uid) dropUid = null;
+        }}
         ondrop={onRowDrop}
         ondragend={onRowDragEnd}
         oncontextmenu={(e) => openTreeLeafMenu(e, n)}
@@ -444,7 +473,11 @@
           aria-label="toggle visibility"
           onclick={() => editor.setNodeHidden(n.uid, !n.hidden)}
         >
-          {#if n.hidden}<EyeOff size={13} />{:else}<Eye size={13} />{/if}
+          {#if n.hidden}
+            <EyeOff size={13} />
+          {:else}
+            <Eye size={13} />
+          {/if}
         </button>
       </li>
     {/if}
@@ -467,7 +500,9 @@
     <ul class="layerlist">
       <!-- the whole document — imported + drawn, nested groups + booleans — as one tree;
              reversed so top-of-stack shows first (later in document order = drawn on top) -->
-      {#each [...panelTree].reverse() as n, i (i)}{@render treeRow(n, 0)}{/each}
+      {#each [...panelTree].reverse() as n, i (i)}
+        {@render treeRow(n, 0)}
+      {/each}
     </ul>
   {:else}
     <p class="empty">no shapes</p>

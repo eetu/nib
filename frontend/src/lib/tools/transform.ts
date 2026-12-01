@@ -248,12 +248,14 @@ export function scaleSubpathsFramed(
 function mapSubpaths(ref: Subpath[], at: (p: Point) => Point): Subpath[] {
   return ref.map((sp) => ({
     closed: sp.closed,
-    nodes: sp.nodes.map((n): PathNode => ({
-      type: n.type,
-      point: at(n.point),
-      handleIn: n.handleIn ? at(n.handleIn) : undefined,
-      handleOut: n.handleOut ? at(n.handleOut) : undefined,
-    })),
+    nodes: sp.nodes.map(
+      (n): PathNode => ({
+        type: n.type,
+        point: at(n.point),
+        handleIn: n.handleIn ? at(n.handleIn) : undefined,
+        handleOut: n.handleOut ? at(n.handleOut) : undefined,
+      }),
+    ),
   }));
 }
 
@@ -266,12 +268,14 @@ export function scaleSubpaths(ref: Subpath[], anchor: Point, sx: number, sy: num
   });
   return ref.map((sp) => ({
     closed: sp.closed,
-    nodes: sp.nodes.map((n): PathNode => ({
-      type: n.type,
-      point: at(n.point),
-      handleIn: n.handleIn ? at(n.handleIn) : undefined,
-      handleOut: n.handleOut ? at(n.handleOut) : undefined,
-    })),
+    nodes: sp.nodes.map(
+      (n): PathNode => ({
+        type: n.type,
+        point: at(n.point),
+        handleIn: n.handleIn ? at(n.handleIn) : undefined,
+        handleOut: n.handleOut ? at(n.handleOut) : undefined,
+      }),
+    ),
   }));
 }
 
@@ -322,12 +326,14 @@ export function shearSubpaths(ref: Subpath[], pivot: Point, kx: number, ky: numb
   });
   return ref.map((sp) => ({
     closed: sp.closed,
-    nodes: sp.nodes.map((n): PathNode => ({
-      type: n.type,
-      point: at(n.point),
-      handleIn: n.handleIn ? at(n.handleIn) : undefined,
-      handleOut: n.handleOut ? at(n.handleOut) : undefined,
-    })),
+    nodes: sp.nodes.map(
+      (n): PathNode => ({
+        type: n.type,
+        point: at(n.point),
+        handleIn: n.handleIn ? at(n.handleIn) : undefined,
+        handleOut: n.handleOut ? at(n.handleOut) : undefined,
+      }),
+    ),
   }));
 }
 
@@ -359,12 +365,14 @@ export function distortSubpaths(
   };
   return ref.map((sp) => ({
     closed: sp.closed,
-    nodes: sp.nodes.map((n): PathNode => ({
-      type: n.type,
-      point: at(n.point),
-      handleIn: n.handleIn ? at(n.handleIn) : undefined,
-      handleOut: n.handleOut ? at(n.handleOut) : undefined,
-    })),
+    nodes: sp.nodes.map(
+      (n): PathNode => ({
+        type: n.type,
+        point: at(n.point),
+        handleIn: n.handleIn ? at(n.handleIn) : undefined,
+        handleOut: n.handleOut ? at(n.handleOut) : undefined,
+      }),
+    ),
   }));
 }
 
@@ -380,11 +388,13 @@ export function rotateSubpaths(ref: Subpath[], pivot: Point, angle: number): Sub
   };
   return ref.map((sp) => ({
     closed: sp.closed,
-    nodes: sp.nodes.map((n): PathNode => ({
-      type: n.type,
-      point: at(n.point),
-      handleIn: n.handleIn ? at(n.handleIn) : undefined,
-      handleOut: n.handleOut ? at(n.handleOut) : undefined,
-    })),
+    nodes: sp.nodes.map(
+      (n): PathNode => ({
+        type: n.type,
+        point: at(n.point),
+        handleIn: n.handleIn ? at(n.handleIn) : undefined,
+        handleOut: n.handleOut ? at(n.handleOut) : undefined,
+      }),
+    ),
   }));
 }

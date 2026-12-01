@@ -81,7 +81,9 @@
           aria-selected={active === t.id}
           onclick={() => pick(t.id)}
         >
-          {t.label}{#if counts[t.id]}<span class="count">{counts[t.id]}</span>{/if}
+          {t.label}{#if counts[t.id]}
+            <span class="count">{counts[t.id]}</span>
+          {/if}
         </button>
       {/each}
       <button
@@ -89,7 +91,8 @@
         aria-label="hide panel"
         aria-expanded="true"
         title="hide panel"
-        onclick={() => setOpen(false)}>‹</button
+        onclick={() => setOpen(false)}
+        >‹</button
       >
     </div>
 

@@ -21,7 +21,9 @@
       <li>
         <button class:active onclick={() => open(file)} title={file.name}>
           <span class="name">{file.name}</span>
-          {#if active && editor.dirty}<span class="dot" title="unsaved changes"></span>{/if}
+          {#if active && editor.dirty}
+            <span class="dot" title="unsaved changes"></span>
+          {/if}
         </button>
       </li>
     {/each}

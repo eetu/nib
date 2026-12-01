@@ -105,7 +105,9 @@
         }}
       >
         <span class="lbl">{it.label}</span>
-        {#if it.hint}<span class="hint">{it.hint}</span>{/if}
+        {#if it.hint}
+          <span class="hint">{it.hint}</span>
+        {/if}
       </button>
     {/each}
   </div>

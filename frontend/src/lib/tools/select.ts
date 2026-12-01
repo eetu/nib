@@ -15,9 +15,9 @@ import {
   handleAnchor,
   rotateSubpaths,
   scaleSubpathsFramed,
+  type TransformHandle,
   toFrame,
   transformCursor,
-  type TransformHandle,
 } from "./transform";
 import type { DragSession, Tool } from "./types";
 

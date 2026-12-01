@@ -88,7 +88,8 @@ type Clipboard = { subpaths: Subpath[]; attributes: Record<string, string>; name
  *  open file / paste / source edit); `new` = they started a blank one. Connected mode listens so a
  *  project can't silently keep receiving ops for a document it no longer holds. */
 export type DocumentReplacement =
-  { kind: "import"; svg: string; name: string | null } | { kind: "new" };
+  | { kind: "import"; svg: string; name: string | null }
+  | { kind: "new" };
 
 const SESSION_KEY = "session";
 
