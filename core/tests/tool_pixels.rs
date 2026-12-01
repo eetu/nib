@@ -14,6 +14,7 @@ use nib_core::Editor;
 use nib_core::model::document::{parse_svg, serialize_canonical};
 use nib_core::model::types::SvgDocument;
 use nib_core::ops::{Op, ShapeSpec, apply};
+use nib_core::text::{Anchor, TextLayout, outline_d};
 
 /// Parse an SVG and seed the working paths from its tree (imported primitives become editable
 /// paths), mirroring how the editor/backend hydrate a document before applying ops.
@@ -175,14 +176,25 @@ fn drop_shadow_paints_ink_beyond_the_shape() {
     );
 }
 
-/// Any real outline font off the host — the same system-font database the backend resolves with.
-/// `None` on a machine with no fonts at all, and the outlining test below then no-ops rather than
-/// failing on the environment.
+/// The first host font that outlines Latin text — the same system-font database the backend
+/// resolves with. The first face can be a colour-emoji font with no outlines for "Hi" (the Ubuntu
+/// runner's is). `None` on a machine with no such font, and the outlining test below then no-ops
+/// rather than failing on the environment.
 fn system_font() -> Option<Vec<u8>> {
+    let hi = TextLayout {
+        text: "Hi".to_string(),
+        x: 0.0,
+        y: 0.0,
+        font_size: 48.0,
+        letter_spacing: 0.0,
+        anchor: Anchor::Start,
+    };
     let mut db = fontdb::Database::new();
     db.load_system_fonts();
-    let id = db.faces().find(|f| f.index == 0)?.id;
-    db.with_face_data(id, |data, _| data.to_vec())
+    db.faces().filter(|f| f.index == 0).find_map(|f| {
+        db.with_face_data(f.id, |data, _| data.to_vec())
+            .filter(|data| outline_d(data, 0, &hi, 3).is_some())
+    })
 }
 
 #[test]
