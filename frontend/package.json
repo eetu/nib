@@ -16,7 +16,7 @@
     "prepare": "svelte-kit sync || echo ''"
   },
   "devDependencies": {
-    "@anarkisti/biome-config": "^1.1.0",
+    "@anarkisti/biome-config": "^1.1.1",
     "@biomejs/biome": "2.6.9",
     "@playwright/test": "^1.61.1",
     "@sveltejs/adapter-static": "^3.0.10",

@@ -5,12 +5,12 @@ __metadata:
   version: 10
   cacheKey: 10c0
 
-"@anarkisti/biome-config@npm:^1.1.0":
-  version: 1.1.0
-  resolution: "@anarkisti/biome-config@npm:1.1.0"
+"@anarkisti/biome-config@npm:^1.1.1":
+  version: 1.1.1
+  resolution: "@anarkisti/biome-config@npm:1.1.1"
   peerDependencies:
     "@biomejs/biome": ^2.5.0
-  checksum: 10c0/fe89f4db4ebe8593a1b367a198d413a4d0737fd2f19e5c21a532ec337ca8f8c7a2eb22e79439f8cc4587c3fb3eb79d255464f88d4f1de1150e28d04488f7d737
+  checksum: 10c0/f4387adda67e8da06b7190fef05ad55b048305c2e0c272b2f9800e09d58c8bf41e9bbf65bddcbc7e0b9c374eeb0aaa12a28b759c4165732e5d5b237c04f75e16
   languageName: node
   linkType: hard
 
@@ -1230,7 +1230,7 @@ __metadata:
   version: 0.0.0-use.local
   resolution: "nib-frontend@workspace:."
   dependencies:
-    "@anarkisti/biome-config": "npm:^1.1.0"
+    "@anarkisti/biome-config": "npm:^1.1.1"
     "@biomejs/biome": "npm:2.6.9"
     "@lucide/svelte": "npm:^1.17.0"
     "@playwright/test": "npm:^1.61.1"
