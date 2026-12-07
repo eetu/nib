@@ -169,6 +169,12 @@ pub enum Op {
         width: f64,
         height: f64,
     },
+    /// Set the colour the artwork is meant to be seen against (`SvgDocument::backdrop`), as
+    /// `#rgb`/`#rrggbb`; `None` clears it back to the viewer's default.
+    SetBackdrop {
+        #[serde(default)]
+        color: Option<String>,
+    },
     /// Scale a path's geometry by `sx`/`sy` about a pivot — default pivot is the path's
     /// bounding-box centre; `cx`/`cy` override it (a shared pivot scales a multi-selection as one).
     /// The semantic resize a numeric field and the MCP `scale` tool funnel through, so growing a
@@ -704,6 +710,12 @@ fn op_is_finite(op: &Op) -> bool {
     }
 }
 
+/// `#rgb` or `#rrggbb`.
+fn is_hex_colour(c: &str) -> bool {
+    c.strip_prefix('#')
+        .is_some_and(|h| (h.len() == 3 || h.len() == 6) && h.bytes().all(|b| b.is_ascii_hexdigit()))
+}
+
 /// Apply an op to the document in place. Returns `true` if it found its target and mutated,
 /// `false` if it was a no-op (missing target / invalid / non-finite input) — leaving the
 /// document untouched.
@@ -876,6 +888,20 @@ pub fn apply(doc: &mut SvgDocument, op: &Op) -> bool {
             }
             doc.view_box = next;
             doc.view_box_explicit = true;
+            true
+        }
+        Op::SetBackdrop { color } => {
+            // Hex only. Every client paints this as a CSS background, and a free-form value from a
+            // peer or the MCP surface — `url(…)` — would have every viewer fetch whatever it names.
+            let next = match color.as_deref().map(str::trim) {
+                None | Some("") => None,
+                Some(c) if is_hex_colour(c) => Some(c.to_ascii_lowercase()),
+                Some(_) => return false,
+            };
+            if doc.backdrop == next {
+                return false;
+            }
+            doc.backdrop = next;
             true
         }
         Op::ScalePath {
@@ -1708,6 +1734,7 @@ mod tests {
                 height: 100.0,
             },
             view_box_explicit: false,
+            backdrop: None,
             paths: vec![PathElement {
                 id: "p0".into(),
                 uid: String::new(),
@@ -1781,6 +1808,33 @@ mod tests {
             }
         ));
         assert_eq!(doc3.paths[0].subpaths[0].nodes[1].point, before);
+    }
+
+    #[test]
+    fn a_backdrop_is_a_hex_colour_that_never_reaches_the_svg() {
+        use crate::model::document::{parse_svg, serialize_canonical};
+        let mut doc = parse_svg(
+            r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 10 10"><rect width="5" height="5"/></svg>"##,
+        )
+        .unwrap();
+        let set = |c: Option<&str>| Op::SetBackdrop {
+            color: c.map(str::to_string),
+        };
+        assert!(apply(&mut doc, &set(Some("#14161A"))));
+        assert_eq!(doc.backdrop.as_deref(), Some("#14161a"));
+        assert!(
+            !apply(&mut doc, &set(Some("#14161a"))),
+            "unchanged is a no-op"
+        );
+        // Painted as a CSS background by every viewer, so nothing but a colour gets in.
+        for bad in ["url(https://x.example/p.png)", "red", "#12", "#1234567"] {
+            assert!(!apply(&mut doc, &set(Some(bad))), "{bad}");
+        }
+        assert_eq!(doc.backdrop.as_deref(), Some("#14161a"));
+        let svg = serialize_canonical(&doc, doc.tree.as_ref().unwrap(), 2);
+        assert!(!svg.contains("14161a"), "{svg}");
+        assert!(apply(&mut doc, &set(None)));
+        assert_eq!(doc.backdrop, None);
     }
 
     #[test]

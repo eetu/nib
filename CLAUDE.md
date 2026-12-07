@@ -75,7 +75,8 @@ Per-area detail in `frontend/CLAUDE.md`.
   tags, self-closing when empty (that's what keeps it a **fixed point** — re-save = same
   bytes), one trailing newline. Elements with *significant* content (`<text>`/`<tspan>`/
   `<style>`/CDATA/`xml:space="preserve"`) emit their children inline + verbatim, so nothing
-  that renders is disturbed. Byte-for-byte preservation is dropped as a contract; a faithful
+  that renders is disturbed — a label **by its tag**, since one made only of `<tspan>`s holds no
+  text of its own yet the gap between two tspans is a space on screen. Byte-for-byte preservation is dropped as a contract; a faithful
   byte-preserving serializer (`serialize_via_tree`, no pretty pass) is retained for
   round-trip tests + as a capability, but isn't the default. The native model — not any SVG
   form — is the identity substrate.
@@ -88,6 +89,15 @@ Per-area detail in `frontend/CLAUDE.md`.
   reconcile back onto its node by uid on serialize. There is **no separate drawn
   zone** — the canvas renders one `g.artwork` from `editor.renderTree()`, the LAYERS
   panel renders the same tree, and export walks the same tree.
+- **A text node holds raw XML, not characters.** `Node::Text` keeps its source bytes (entity
+  references, CDATA) so an untouched label re-emits exactly. Every reader of the words — the render
+  tree, `text_info` and shaping — decodes through `xml_text`, and every writer (`SetNodeText`,
+  `AddText`) escapes through `escape_text`. Skip the first and `in&#160;umpio` renders as those
+  nine characters; skip the second and a typed `&` exports XML nothing can parse.
+- **The canvas stands a group in for the root `<svg>`.** It draws the root's *children* inside an
+  `<svg>` of its own, so `g.artwork` carries the root's presentation attributes
+  (`rootPresentation()`: `fill`, `stroke`, fonts, `style`, …). Without them a logo whose outlines
+  rely on a root `fill="none"` paints every outline solid black.
 - **Groups = `<g>` nodes at any nesting depth.** The Inspector **LAYERS** panel *is*
   the object tree: every path/shape is a row, every `<g>` a collapsible group (nested,
   reversed so top-of-stack shows first), **z-order = document order**. **Group**
@@ -405,14 +415,23 @@ Per-area detail in `frontend/CLAUDE.md`.
 - **Shared state = rune stores** (`frontend/src/lib/stores/*.svelte.ts`), read
   directly, never prop-drilled: `document` (doc + selection + mutations +
   history), `viewport`, `tool` (+ snap/grid settings), `workspace`, `interaction`
-  (transient drag feedback), `settings` (theme + canvas backdrop).
+  (transient drag feedback), `settings` (theme + interface level).
 - **Theming.** Light/dark/auto via `data-theme` on `<html>` (not a media query),
   so it's user-selectable in `SettingsDialog`. `halo.css` is light-first +
   `[data-theme='dark']`; the root `+layout` resolves the mode (auto → system,
-  live) and `app.html` sets it pre-paint (no flash). `settings.canvasBg`
-  (checker/light/dark) is the *artwork* preview surface — absolute, orthogonal
-  to the UI theme. Accent stays the brand orange (a purple axis could drop in
-  later, like scene's `data-accent`).
+  live) and `app.html` sets it pre-paint (no flash). The *artwork* preview surface is
+  **the document's backdrop** (`SvgDocument.backdrop`, `#rrggbb`; none = the transparency
+  checker) — absolute, orthogonal to the UI theme — switched from the header (`BackdropSwitch`:
+  transparent · light · dark, plus a swatch for any other colour MCP set) or MCP's `backdrop`.
+  It's the document's rather than a viewer pref because a dark-theme logo is *meant* to sit on
+  dark, and because the co-author should see what the human sees: it rides the model (persists,
+  syncs, and `render_document` composites on it) and, like `locked`, is never written to SVG —
+  so changing it is an undo step that leaves `dirty` alone, since saving would write the same
+  file. One control, not a global default plus a per-document override: with two sources for
+  one surface, a switcher for either sometimes changes nothing on screen. Hex only, because every client paints
+  it as a CSS background and a free-form value from a peer (`url(…)`) would make every viewer
+  fetch what it names. Accent stays the brand orange (a purple axis could drop in later, like
+  scene's `data-accent`).
 
 ## Working on this repo
 
@@ -625,6 +644,19 @@ client-side pro pillars, all running on the core):
   - **C2 live sync** (`sync.rs`): `GET /ws/projects/{id}?token=…` — the browser + the LLM edit the
     **same project live**; MCP `apply_op` broadcasts to the WS, and WS ops broadcast back
     (echo-guarded by `clientId`).
+  - **Putting a drawing on the human's screen** (`tabs.rs`, `GET /ws/me`): every connected-mode
+    tab holds a per-user socket, so an MCP call can switch it to a project — "open the logo we just
+    made in nib". **`import_svg {svg, path}`** makes a project from a file the MCP client read off
+    its *own* disk (the backend can't: the file is on the client's machine), records the path as
+    `projects.origin` (migration 0007) so the project can be found again and written back with
+    `get_svg`, and shows it; **`show {id}`** switches the screen to any project. The switch is
+    immediate, since the human just asked for it, except that it waits out a drag and asks before
+    discarding an *unlinked* drawing's unsaved changes. A `show` no tab receives is held 10 minutes
+    for the next tab to load, because asking first and opening nib second is the natural order. A
+    second import of the same `path` is refused without `replace: true`: that project may carry
+    touch-ups the file doesn't. Both take a **`backdrop`** (`dark`/`light`/`#rrggbb`/`none`),
+    applied before the switch so the tab opens on it: showing a dark-theme logo on dark is what
+    lets the human and the LLM judge it on what it sits on.
   - **Frontend connected mode — LANDED (flagged):** build-flagged (`VITE_NIB_BACKEND`) so the
     **standalone / GitHub-Pages build ships zero backend code** and stays a pure local file editor;
     when on, a projects list (open · new · **rename** by double-click or context menu · **delete**,

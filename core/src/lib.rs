@@ -24,7 +24,7 @@ pub mod text;
 use history::History;
 use model::document::{parse_svg, serialize_canonical, serialize_svg, tree_boolean_results};
 use model::tree::{TextInfo, Tree, parse_tree};
-use model::types::{Gradient, NodeRef, PathElement, Subpath, SvgDocument};
+use model::types::{Gradient, NodeRef, PathElement, Subpath, SvgDocument, ViewBox};
 use ops::Op;
 
 const BLANK_SVG: &str =
@@ -56,8 +56,18 @@ struct Snapshot {
     /// The structural tree — captured so undo/redo restore structural edits (group/reorder/…),
     /// not just geometry.
     tree: Option<Tree>,
+    /// The document-level fields ops change (`SetViewBox`, `SetBackdrop`) — without them an undo
+    /// of either is a step that changes nothing. `None` only for the empty editor.
+    canvas: Option<Canvas>,
     selection: Option<NodeRef>,
     selected_path: Option<usize>,
+}
+
+#[derive(Clone)]
+struct Canvas {
+    view_box: ViewBox,
+    view_box_explicit: bool,
+    backdrop: Option<String>,
 }
 
 /// The nib editing engine — owns the document, selection, and undo history.
@@ -78,6 +88,11 @@ impl Editor {
             paths: doc.map(|d| d.paths.clone()).unwrap_or_default(),
             gradients: doc.map(|d| d.gradients.clone()).unwrap_or_default(),
             tree: doc.and_then(|d| d.tree.clone()),
+            canvas: doc.map(|d| Canvas {
+                view_box: d.view_box,
+                view_box_explicit: d.view_box_explicit,
+                backdrop: d.backdrop.clone(),
+            }),
             selection: self.selection,
             selected_path: self.selected_path,
         }
@@ -88,6 +103,11 @@ impl Editor {
             doc.paths = snap.paths.clone();
             doc.gradients = snap.gradients.clone();
             doc.tree = snap.tree.clone();
+            if let Some(c) = &snap.canvas {
+                doc.view_box = c.view_box;
+                doc.view_box_explicit = c.view_box_explicit;
+                doc.backdrop = c.backdrop.clone();
+            }
         }
         self.selection = snap.selection;
         self.selected_path = snap.selected_path;
@@ -249,6 +269,7 @@ impl Editor {
             paths: Vec::new(),
             gradients: Vec::new(),
             tree: None,
+            canvas: None,
             selection: None,
             selected_path: None,
         });
@@ -416,6 +437,20 @@ impl Editor {
             .unwrap_or_default();
         let serializer = serde_wasm_bindgen::Serializer::new().serialize_maps_as_objects(true);
         nodes.serialize(&serializer).map_err(Into::into)
+    }
+
+    /// The root `<svg>`'s presentation attributes (`fill`, `stroke`, fonts, `style`, …) — what the
+    /// canvas puts on the group standing in for the root, so its children inherit them.
+    #[wasm_bindgen(js_name = rootPresentation)]
+    pub fn root_presentation(&self) -> Result<JsValue, JsValue> {
+        let attrs = self
+            .doc
+            .as_ref()
+            .and_then(|d| d.tree.as_ref())
+            .map(|t| t.root_presentation())
+            .unwrap_or_default();
+        let serializer = serde_wasm_bindgen::Serializer::new().serialize_maps_as_objects(true);
+        attrs.serialize(&serializer).map_err(Into::into)
     }
 
     /// What the `<text>` node `uid` says and which font it asks for (`{text, family, weight, style,
@@ -766,6 +801,20 @@ mod tests {
     }
 
     #[test]
+    fn pretty_export_keeps_a_label_made_only_of_tspans_inline() {
+        // No text of its own, but the gap between two tspans is a rendered space.
+        let src = r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100"><text x="5" y="20"><tspan>stays in&#160;</tspan><tspan font-weight="600">umpio</tspan><tspan fill="#f78f08">.</tspan></text></svg>"##;
+        let mut ed = Editor::new();
+        ed.load_source(src).unwrap();
+        let out = ed.to_svg();
+        assert!(
+            out.contains(r##"<text x="5" y="20"><tspan>stays in&#160;</tspan><tspan font-weight="600">umpio</tspan><tspan fill="#f78f08">.</tspan></text>"##),
+            "tspans stay adjacent: {out}"
+        );
+        assert_fixed_point(&out);
+    }
+
+    #[test]
     fn pretty_export_expands_a_minified_one_liner() {
         // An SVGO-style one-liner saves as a readable, stably-formatted file.
         let src = r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 10 10"><g fill="red"><rect x="1" y="1" width="2" height="2"/><circle cx="5" cy="5" r="2"/></g></svg>"##;
@@ -938,6 +987,35 @@ mod tests {
             ed.doc().unwrap().paths[0].subpaths[0].nodes[0].point,
             Point::new(0.0, 0.0)
         );
+    }
+
+    #[test]
+    fn undo_takes_back_a_canvas_size_and_a_backdrop() {
+        let mut ed = Editor::new();
+        ed.load_source(SAMPLE).unwrap();
+        let before = ed.doc().unwrap().view_box;
+
+        ed.apply(&Op::SetViewBox {
+            min_x: 0.0,
+            min_y: 0.0,
+            width: 10.0,
+            height: 10.0,
+        });
+        ed.commit();
+        ed.apply(&Op::SetBackdrop {
+            color: Some("#14161a".into()),
+        });
+        ed.commit();
+
+        assert!(ed.undo());
+        assert_eq!(ed.doc().unwrap().backdrop, None);
+        assert_eq!(ed.doc().unwrap().view_box.width, 10.0);
+        assert!(ed.undo());
+        assert_eq!(ed.doc().unwrap().view_box, before);
+        assert!(!ed.doc().unwrap().view_box_explicit);
+        assert!(ed.redo() && ed.redo());
+        assert_eq!(ed.doc().unwrap().backdrop.as_deref(), Some("#14161a"));
+        assert!(ed.doc().unwrap().view_box_explicit);
     }
 
     #[test]

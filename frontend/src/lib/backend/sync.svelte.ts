@@ -5,9 +5,12 @@
 
 import { base } from "$app/paths";
 import { getProject, ProjectConflict, putProject } from "$lib/backend/client";
+import { askConfirm } from "$lib/confirm.svelte";
 import { loadState, removeState, saveState } from "$lib/persistence";
+import { canvas } from "$lib/stores/canvas.svelte";
 import { type DocumentReplacement, editor } from "$lib/stores/document.svelte";
 import { settings } from "$lib/stores/settings.svelte";
+import { workspace } from "$lib/stores/workspace.svelte";
 
 const CLIENT_ID = crypto.randomUUID();
 
@@ -18,19 +21,34 @@ const PROJECT_KEY = "project";
 // there's nothing to replay — the peer re-fetches instead.
 type SyncMsg = { clientId: string; ops: unknown[]; reload?: boolean };
 
-function wsUrl(id: number): string {
+/** What the per-user channel (`/ws/me`) says: an MCP call asking this tab to show a project. */
+type TabMsg = { type: "show"; id: number; name: string };
+
+/** `path` under `/ws/`, e.g. `projects/3` or `me`. */
+function wsUrl(path: string): string {
   if (settings.backendUrl) {
     // Cross-origin: the session cookie won't ride along, so the token has to.
     const u = new URL(settings.backendUrl);
     const proto = u.protocol === "https:" ? "wss:" : "ws:";
     const token = encodeURIComponent(settings.backendToken);
-    return `${proto}//${u.host}${base}/ws/projects/${id}?token=${token}`;
+    return `${proto}//${u.host}${base}/ws/${path}?token=${token}`;
   }
   // Same-origin: the browser sends `nib_session` on the handshake. Keeping the token out of the
   // URL keeps it out of proxy access logs and browser history.
   const proto = location.protocol === "https:" ? "wss:" : "ws:";
-  return `${proto}//${location.host}${base}/ws/projects/${id}`;
+  return `${proto}//${location.host}${base}/ws/${path}`;
 }
+
+/** Resolves once no gesture is in flight, so a document is never swapped out from under a drag. */
+function whenIdle(): Promise<void> {
+  return new Promise((resolve) => {
+    const check = () => (canvas.idle ? resolve() : requestAnimationFrame(check));
+    check();
+  });
+}
+
+const TABS_RETRY_MIN = 1_000;
+const TABS_RETRY_MAX = 30_000;
 
 class ProjectSync {
   #ws: WebSocket | null = null;
@@ -48,6 +66,71 @@ class ProjectSync {
    */
   #generation: number | null = null;
 
+  /** Bumped when the project list changed under this tab (an MCP import), so the panel re-lists. */
+  listVersion = $state(0);
+  #tabs: WebSocket | null = null;
+  #tabsRetry = TABS_RETRY_MIN;
+  /** The project the most recent `open` asked for. */
+  #opening: number | null = null;
+
+  /**
+   * Hold this tab's per-user channel (`/ws/me`) for the life of the page. It's how an MCP call
+   * puts a project on this screen: "open the logo we just made in nib" imports the file and
+   * switches every open tab to it. Reconnects with backoff, since the backend restarting must not
+   * leave a tab deaf to it for good.
+   */
+  listen(): void {
+    if (this.#tabs) return;
+    const ws = new WebSocket(wsUrl("me"));
+    this.#tabs = ws;
+    ws.addEventListener("open", () => {
+      this.#tabsRetry = TABS_RETRY_MIN;
+    });
+    ws.addEventListener("message", (e) => {
+      let msg: TabMsg;
+      try {
+        msg = JSON.parse(e.data);
+      } catch {
+        return;
+      }
+      if (msg.type === "show") void this.#show(msg.id, msg.name);
+    });
+    ws.addEventListener("close", () => {
+      this.#tabs = null;
+      setTimeout(() => this.listen(), this.#tabsRetry);
+      this.#tabsRetry = Math.min(this.#tabsRetry * 2, TABS_RETRY_MAX);
+    });
+  }
+
+  /**
+   * Switch to the project an MCP call asked for. Immediate — the human asked for it, in words, a
+   * moment ago — except that it waits out a drag, and a local drawing with unsaved changes asks
+   * first: it isn't linked to a project, so nothing else holds those changes.
+   */
+  async #show(id: number, name: string): Promise<void> {
+    this.listVersion++;
+    await whenIdle();
+    if (this.projectId === id && this.status === "connected") {
+      workspace.notice = `“${name}” is on screen`;
+      return;
+    }
+    if (this.projectId === null && editor.dirty) {
+      const ok = await askConfirm({
+        title: `open “${name}”?`,
+        body: "your MCP session asked to show it; the unsaved changes in this drawing are discarded.",
+        confirmLabel: "discard",
+        danger: true,
+      });
+      if (!ok) return;
+    }
+    try {
+      await this.open(id);
+      workspace.notice = `opened “${name}” for your MCP session`;
+    } catch (e) {
+      this.error = `couldn't open “${name}”: ${e instanceof Error ? e.message : String(e)}`;
+    }
+  }
+
   /**
    * Open a project: load the server's model, then attach.
    *
@@ -56,7 +139,11 @@ class ProjectSync {
    * backend migrates it on first open, so the svg fallback is a one-time path.)
    */
   async open(id: number): Promise<void> {
+    // The latest request wins: a `show` arriving while a reload restores the previous project
+    // must not be overwritten when the slower fetch lands.
+    this.#opening = id;
     const p = await getProject(id);
+    if (this.#opening !== id) return;
     if (p.model) editor.loadModel(JSON.parse(p.model), p.name);
     else editor.load(p.svg, p.name);
     this.#generation = p.generation;
@@ -93,7 +180,7 @@ class ProjectSync {
     this.projectId = id;
     saveState(PROJECT_KEY, id);
     this.status = "connecting";
-    const ws = new WebSocket(wsUrl(id));
+    const ws = new WebSocket(wsUrl(`projects/${id}`));
     this.#ws = ws;
 
     ws.addEventListener("open", () => {

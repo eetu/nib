@@ -178,6 +178,37 @@ pub fn replace_document(
     Ok(Some((model, svg)))
 }
 
+/// Why a whole-document import didn't land.
+pub enum ImportError {
+    /// The source isn't an SVG nib can parse; nothing was touched.
+    Markup(String),
+    Db(sqlx::Error),
+}
+
+/// Replace project `id`'s document with `source` and persist it: through the live session when the
+/// project is open (see [`replace_document`]), else from a fresh parse. `expected` is the
+/// generation the caller believes it is replacing (`None` forces). Returns the new generation, or
+/// `None` when `expected` turned out stale. The caller has checked ownership.
+pub async fn import_document(
+    pool: &SqlitePool,
+    sessions: &Sessions,
+    id: i64,
+    source: &str,
+    expected: Option<i64>,
+) -> Result<Option<i64>, ImportError> {
+    let (model, svg) = match replace_document(sessions, id, source).map_err(ImportError::Markup)? {
+        Some(live) => live,
+        None => {
+            let mut editor = Editor::new();
+            editor.load_source(source).map_err(ImportError::Markup)?;
+            (editor.to_model_json().unwrap_or_default(), editor.to_svg())
+        }
+    };
+    db::replace_project(pool, id, &model, &svg, expected)
+        .await
+        .map_err(ImportError::Db)
+}
+
 /// Drop a project's in-memory session, if it has one.
 ///
 /// Called when the project is deleted: the resident `Editor` would otherwise keep serving the

@@ -1,12 +1,12 @@
 <script lang="ts">
   // Settings overlay. Everything it shows is shared rune state read directly
-  // (settings — theme + canvas backdrop), no props beyond open/onClose.
+  // (settings — interface level + theme), no props beyond open/onClose.
   import Monitor from "@lucide/svelte/icons/monitor";
   import Moon from "@lucide/svelte/icons/moon";
   import Sun from "@lucide/svelte/icons/sun";
 
   import { BACKEND } from "$lib/backend/flag";
-  import { setCanvasBg, setThemeMode, settings, setUiLevel } from "$lib/stores/settings.svelte";
+  import { setThemeMode, settings, setUiLevel } from "$lib/stores/settings.svelte";
 
   import Modal from "./Modal.svelte";
 
@@ -45,24 +45,6 @@
         <Monitor size={15} /> auto
       </button>
     </div>
-  </div>
-
-  <div class="setting">
-    <span class="setting-label">canvas background</span>
-    <div class="seg">
-      <button class:on={settings.canvasBg === "checker"} onclick={() => setCanvasBg("checker")}>
-        <span class="swatch checker"></span> checker
-      </button>
-      <button class:on={settings.canvasBg === "light"} onclick={() => setCanvasBg("light")}>
-        <span class="swatch light"></span> light
-      </button>
-      <button class:on={settings.canvasBg === "dark"} onclick={() => setCanvasBg("dark")}>
-        <span class="swatch dark"></span> dark
-      </button>
-    </div>
-    <span class="setting-hint">
-      the surface your svg previews against — independent of the ui theme.
-    </span>
   </div>
 
   <!-- Dynamically imported so the standalone build never bundles the backend client. -->
@@ -127,25 +109,6 @@
     color: #fff;
     background: var(--halo-accent);
     border-color: var(--halo-accent);
-  }
-
-  .swatch {
-    width: 13px;
-    height: 13px;
-    border-radius: 3px;
-    box-shadow: inset 0 0 0 1px rgba(128, 128, 128, 0.35);
-  }
-
-  .swatch.checker {
-    background: repeating-conic-gradient(#c7c7c7 0% 25%, #ffffff 0% 50%) 50% / 7px 7px;
-  }
-
-  .swatch.light {
-    background: #ffffff;
-  }
-
-  .swatch.dark {
-    background: #14161a;
   }
 
   .actions {

@@ -22,7 +22,7 @@ src/lib/text/       finding font bytes for "convert to outlines" (Local Font Acc
 src/lib/canvas/     gesture statechart (XState) — idle / panning / dragging
 src/lib/tools/      pluggable editing tools + hit-testing (select / pen / circle / add / delete)
 src/lib/workspace/  File System Access API wrappers + fallbacks
-src/lib/stores/     rune stores: document (a facade over the WASM Editor), viewport, tool, workspace, interaction, settings (theme + canvas bg)
+src/lib/stores/     rune stores: document (a facade over the WASM Editor), viewport, tool, workspace, interaction, settings (theme + interface level)
 src/lib/components/ EditorCanvas, Overlay, ToolRail, SidePanel (the left navigator: layers ·
                     projects · files, as tabs), Layers, Inspector (the right subject panel),
                     ColorInput, PaintInput, Switch, TopBar, SourceView, FileList,
@@ -54,8 +54,8 @@ Use yarn (the repo-vendored release). Unit tests cover the pure-TS core
   light-first (`:root`) + `[data-theme='dark']`; the root `+layout` resolves the
   mode to a concrete `data-theme` on `<html>` (re-resolving `auto` on system
   flips), and an inline script in `app.html` does the same pre-paint (no flash).
-  `settings.canvasBg` (checker/light/dark) is the artwork's preview surface —
-  absolute colours, orthogonal to the UI theme.
+  The artwork's preview surface is the document's own backdrop (`BackdropSwitch` in the
+  header) — absolute colours, orthogonal to the UI theme.
 - EditorCanvas renders the whole document **declaratively** from the core's render tree
   (`editor.renderTree()`, re-fetched on source change + `treeVersion` bump): one recursive
   snippet, one `g.artwork`. Editable shapes (imported _and_ drawn — everything is a tree node

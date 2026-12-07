@@ -5,7 +5,6 @@
   import { canvas } from "$lib/stores/canvas.svelte";
   import { editor } from "$lib/stores/document.svelte";
   import { interaction } from "$lib/stores/interaction.svelte";
-  import { settings } from "$lib/stores/settings.svelte";
   import { tools } from "$lib/stores/tool.svelte";
   import { viewport } from "$lib/stores/viewport.svelte";
   import { outlineText } from "$lib/text/outline";
@@ -44,6 +43,7 @@
   // reflect reactively. This retires the old imperative import — z-order is now true document
   // order, and edited primitives no longer jump above their neighbours.
   let renderTree = $state<RenderNode[]>([]);
+  let rootAttrs = $state<Record<string, string>>({});
   let renderedSource: string | undefined;
   let renderedVersion = -1;
   let pendingFit = $state<ViewBox | null>(null);
@@ -58,10 +58,12 @@
     renderedVersion = version;
     if (!doc) {
       renderTree = [];
+      rootAttrs = {};
       pendingFit = null;
       return;
     }
     renderTree = editor.renderTree();
+    rootAttrs = editor.rootPresentation();
     // Frame the artboard + any content beyond it (only on a fresh load, not a structural edit).
     if (fresh) pendingFit = loadViewBox();
   });
@@ -864,9 +866,11 @@
   };
 </script>
 
+<!-- The surface is the document's backdrop (a dark-theme logo on dark), else transparency. -->
 <div
   class="canvas-wrap"
-  data-bg={settings.canvasBg}
+  data-bg={editor.doc?.backdrop ? "document" : "checker"}
+  style:background={editor.doc?.backdrop ?? undefined}
   bind:this={wrap}
   bind:clientWidth={pxW}
   bind:clientHeight={pxH}
@@ -968,8 +972,9 @@
       transform={`translate(${viewport.tx} ${viewport.ty}) scale(${viewport.scale})`}
     >
       <!-- the whole document — imported, drawn, and baked booleans — rendered declaratively from
-           the tree in true document order (one representation, one z-order) -->
-      <g class="artwork">
+           the tree in true document order (one representation, one z-order). The group stands in
+           for the root <svg>, so it carries the root's inherited presentation (fill="none", …) -->
+      <g class="artwork" {...rootAttrs}>
         {#each renderTree as n, i (i)}
           {@render renderNode(n)}
         {/each}
@@ -1022,21 +1027,12 @@
     outline: none;
   }
 
-  /* Backdrop the artwork previews against (settings.canvasBg). "checker" is the
-     transparency grid; light/dark are absolute surfaces, independent of the UI
-     theme, so an SVG can be checked on either. */
+  /* With no backdrop the artwork shows over the transparency grid; a document backdrop is an
+     absolute colour, inline, independent of the UI theme. */
   .canvas-wrap[data-bg="checker"] {
     background:
       repeating-conic-gradient(var(--halo-bg-light) 0% 25%, transparent 0% 50%) 50% / 20px 20px;
     background-color: var(--halo-bg-main);
-  }
-
-  .canvas-wrap[data-bg="light"] {
-    background: #ffffff;
-  }
-
-  .canvas-wrap[data-bg="dark"] {
-    background: #14161a;
   }
 
   .canvas {

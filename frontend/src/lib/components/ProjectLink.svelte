@@ -22,8 +22,12 @@
   onMount(async () => {
     if (sync.projectId !== null) return; // already attached — an HMR re-mount, not a fresh load
     await account.load();
+    if (!account.me) return;
+    // Listen before restoring: a `show` waiting for this tab arrives on connect, and it wins over
+    // whatever the tab had open last time.
+    sync.listen();
     // Bounded by the caller's own list, so a project since deleted (or someone else's) is a no-op.
-    await sync.restore(account.me?.projects.map((p) => p.id) ?? []);
+    if (sync.projectId === null) await sync.restore(account.me.projects.map((p) => p.id));
   });
 
   const link = $derived.by(() => {

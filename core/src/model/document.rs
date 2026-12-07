@@ -221,6 +221,7 @@ pub fn parse_svg(source: &str) -> Result<SvgDocument, String> {
         // Read from the source, not chosen — so export keeps its grow-to-fit safety net until
         // someone sets a size deliberately.
         view_box_explicit: false,
+        backdrop: None,
         paths,
         gradients: Vec::new(),
         // The structural model — parsed from the same source (never fails if the doc parsed).

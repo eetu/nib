@@ -35,6 +35,7 @@ mod mcp;
 mod oidc;
 mod session;
 mod sync;
+mod tabs;
 
 use auth::{AuthSession, AuthUser};
 use config::Config;
@@ -48,6 +49,8 @@ const BLANK_SVG: &str =
 pub struct AppState {
     pub pool: SqlitePool,
     pub sessions: Sessions,
+    /// Each user's open browser tabs, which an MCP call can switch to a project.
+    pub tabs: tabs::Tabs,
     pub cfg: Arc<Config>,
     pub oidc: Arc<OidcLazy>,
     pub cookie_key: Key,
@@ -241,27 +244,18 @@ async fn put_project(
             ),
         ));
     }
-    // Parse first so broken markup is rejected before anything is touched…
-    let mut editor = nib_core::Editor::new();
-    editor
-        .load_source(&body)
-        .map_err(|e| (StatusCode::BAD_REQUEST, e))?;
-    // …then, if the project is open, make the *live session* take the import and persist what it
-    // holds. Writing only the row would leave the resident editor on the old document, and its
-    // next edit would overwrite the import.
-    let (model, svg) = match session::replace_document(&st.sessions, id, &body) {
-        Ok(Some(from_session)) => from_session,
-        Ok(None) => (editor.to_model_json().unwrap_or_default(), editor.to_svg()),
-        Err(e) => return Err((StatusCode::BAD_REQUEST, e)),
-    };
-    // Conditional in SQL, so the read above narrowing to "not stale" and this write are not a
-    // window another importer can slip through: two racing callers both pass the check, only one
+    // If the project is open, the *live session* takes the import: writing only the row would leave
+    // the resident editor on the old document, and its next edit would overwrite the import. The
+    // write is conditional in SQL, so the read above narrowing to "not stale" and the write are not
+    // a window another importer can slip through: two racing callers both pass the check, only one
     // passes the update.
-    if db::replace_project(&st.pool, id, &model, &svg, expected)
+    let landed = session::import_document(&st.pool, &st.sessions, id, &body, expected)
         .await
-        .map_err(ise)?
-        .is_none()
-    {
+        .map_err(|e| match e {
+            session::ImportError::Markup(e) => (StatusCode::BAD_REQUEST, e),
+            session::ImportError::Db(e) => ise(e),
+        })?;
+    if landed.is_none() {
         return Err((
             StatusCode::CONFLICT,
             "the project was replaced while this import was in flight — re-open it and redo the \
@@ -316,6 +310,7 @@ pub fn app(state: AppState) -> Router {
         .route("/auth/callback", get(login::callback))
         .route("/auth/logout", post(login::logout))
         .route("/ws/projects/{id}", get(sync::ws_handler))
+        .route("/ws/me", get(tabs::ws_handler))
         .nest_service("/mcp", mcp_service)
         .fallback_service(spa);
 
@@ -375,6 +370,7 @@ async fn main() {
     let state = AppState {
         pool,
         sessions,
+        tabs: tabs::Tabs::default(),
         cookie_key: Key::from(&hex::decode(&cfg.session_key).expect("session key is hex")),
         oidc: Arc::new(OidcLazy::new(cfg.oidc.clone())),
         cfg: cfg.clone(),
@@ -435,6 +431,7 @@ mod tests {
         AppState {
             pool,
             sessions: session::new_sessions(),
+            tabs: tabs::Tabs::default(),
             cookie_key: Key::from(&hex::decode(&session_key).unwrap()),
             oidc: Arc::new(OidcLazy::new(None)),
             cfg,

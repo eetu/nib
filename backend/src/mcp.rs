@@ -30,6 +30,7 @@ use nib_core::model::types::{Subpath, SvgDocument};
 
 use crate::db::{self, User};
 use crate::session::{self, ProjectSession, Sessions};
+use crate::tabs::{TabMsg, Tabs};
 use crate::{AppState, auth};
 
 const BLANK_SVG: &str =
@@ -48,6 +49,12 @@ WORKFLOW (follow this to work well and keep token cost low):\n\
 1. list_projects, then open_project (or create_project) to make one active. Coordinates are in the \
 document's viewBox units. Z-order = list order: the LAST path draws on top, so build back-to-front \
 (background first, details last).\n\
+1a. TOUCHING UP A FILE: when the human asks to open an SVG file in nib ('open the logo we just \
+made in nib'), read it and call import_svg with its markup and absolute path; it lands on their \
+screen. When they say they're done, get_svg and write it back to that path (list_projects shows \
+each project's `origin`). `show` puts any project on their screen. Artwork drawn for a dark \
+background (a dark-theme logo, light strokes) takes backdrop: 'dark' on import_svg or show, so you both \
+judge it on what it sits on: their canvas switches, and render_document composites on it.\n\
 2. get_document is a CHEAP TEXT outline of the structure — one line per path (#index, name, bounds, \
 fill/stroke). No image. Use it to plan, to measure, and to resync #indices. Prefer it over rendering \
 for anything that isn't 'I need to see what it looks like'.\n\
@@ -101,6 +108,8 @@ context never carries images across iterations.";
 pub struct NibMcp {
     pool: SqlitePool,
     sessions: Sessions,
+    /// The human's browser tabs, which `show` switches to a project.
+    tabs: Tabs,
     /// The project this connection is editing (set by `open_project`/`create_project`).
     active: Arc<std::sync::Mutex<Option<i64>>>,
     /// Monotonic suffix for generated element ids.
@@ -115,6 +124,7 @@ impl NibMcp {
         NibMcp {
             pool: state.pool.clone(),
             sessions: state.sessions.clone(),
+            tabs: state.tabs.clone(),
             active: Arc::new(std::sync::Mutex::new(None)),
             next_id: Arc::new(AtomicU64::new(1)),
             dev_auth: state.cfg.dev_auth,
@@ -155,6 +165,34 @@ impl NibMcp {
         session::open(&self.pool, &self.sessions, user.id, id)
             .await
             .map_err(bad)
+    }
+
+    /// Apply a `backdrop` argument to project `id` through its session, so it persists and reaches
+    /// any open canvas as an op. Done before `show_in_browser`, so the tab opens on it.
+    async fn set_backdrop(&self, user: &User, id: i64, spec: &str) -> Result<(), ErrorData> {
+        let color = parse_backdrop(spec)?;
+        let sess = session::open(&self.pool, &self.sessions, user.id, id)
+            .await
+            .map_err(bad)?;
+        let op = json!({ "type": "setBackdrop", "color": color });
+        session::apply_ops(&sess, &self.pool, vec![op], "mcp").map_err(bad)?;
+        Ok(())
+    }
+
+    /// Switch the human's browser to project `id`, and say what happened in words an ack can carry.
+    fn show_in_browser(&self, user: &User, id: i64, name: &str) -> String {
+        let msg = TabMsg::Show {
+            id,
+            name: name.to_string(),
+        };
+        match self.tabs.send(user.id, msg) {
+            0 => {
+                "no nib tab is open, so it opens in the first one the human loads within 10 minutes"
+                    .to_string()
+            }
+            1 => "it is on the human's screen".to_string(),
+            n => format!("it is on the human's screen ({n} tabs)"),
+        }
     }
 
     /// A readable generated **name** — "ellipse-3". Names are human-facing and may collide;
@@ -788,12 +826,43 @@ fn shape_spec(
     })
 }
 
-/// Rasterize an SVG string to PNG bytes with resvg, scaled so its longest side is ~`target` px
-/// and composited on white (a preview surface — nib's canvas backdrop is orthogonal). Pure-Rust,
-/// in-process. Labels render with the host's system fonts; on a `scratch` image there are none, so
-/// `<text>` silently doesn't draw — one more reason to outline text before it leaves nib.
-/// As `render_png`, but optionally cropped to `region` — `(x, y, w, h)` in the **rendered tree's**
-/// coordinates (viewBox units, already offset by the viewBox origin).
+/// The backdrop presets, matching the browser's light/dark canvas.
+const BACKDROP_LIGHT: &str = "#ffffff";
+const BACKDROP_DARK: &str = "#14161a";
+
+/// A `backdrop` argument as `SetBackdrop` stores it: `light`/`dark` presets, `#rgb`/`#rrggbb`, or
+/// `none` to clear it (`Ok(None)`).
+fn parse_backdrop(spec: &str) -> Result<Option<String>, ErrorData> {
+    let s = spec.trim().to_ascii_lowercase();
+    match s.as_str() {
+        "none" | "" => Ok(None),
+        "light" => Ok(Some(BACKDROP_LIGHT.into())),
+        "dark" => Ok(Some(BACKDROP_DARK.into())),
+        hex if backdrop_colour(Some(hex)).is_some() => Ok(Some(s.clone())),
+        _ => Err(bad(format!(
+            "backdrop must be light, dark, none or a #rrggbb colour, not \"{spec}\""
+        ))),
+    }
+}
+
+/// A stored `#rgb`/`#rrggbb` backdrop as a pixel colour.
+fn backdrop_colour(hex: Option<&str>) -> Option<tiny_skia::Color> {
+    let h = hex?.strip_prefix('#')?;
+    let digit = |i: usize, n: usize| u8::from_str_radix(h.get(i..i + n)?, 16).ok();
+    let (r, g, b) = match h.len() {
+        3 => (digit(0, 1)? * 17, digit(1, 1)? * 17, digit(2, 1)? * 17),
+        6 => (digit(0, 2)?, digit(2, 2)?, digit(4, 2)?),
+        _ => return None,
+    };
+    Some(tiny_skia::Color::from_rgba8(r, g, b, 255))
+}
+
+/// Rasterize an SVG string to PNG bytes with resvg, scaled so its longest side is ~`target` px and
+/// composited on the document's `backdrop` (white without one), so a light-on-dark logo is seen
+/// on what it was drawn for. Pure-Rust, in-process. Labels render with the host's system fonts;
+/// on a `scratch` image there are none, so `<text>` silently doesn't draw — one more reason to
+/// outline text before it leaves nib. Optionally cropped to `region` — `(x, y, w, h)` in the
+/// **rendered tree's** coordinates (viewBox units, already offset by the viewBox origin).
 ///
 /// The crop is done by rendering into a region-sized pixmap through a translate, not by rendering
 /// the whole document and cutting it up: a tight crop of a large drawing would otherwise allocate
@@ -801,6 +870,7 @@ fn shape_spec(
 fn render_png_region(
     svg: &str,
     target: f32,
+    backdrop: Option<&str>,
     region: Option<(f32, f32, f32, f32)>,
 ) -> Result<Vec<u8>, String> {
     let opt = usvg::Options {
@@ -817,7 +887,7 @@ fn render_png_region(
     let pw = (w * scale).round().max(1.0) as u32;
     let ph = (h * scale).round().max(1.0) as u32;
     let mut pixmap = tiny_skia::Pixmap::new(pw, ph).ok_or("pixmap allocation failed")?;
-    pixmap.fill(tiny_skia::Color::WHITE);
+    pixmap.fill(backdrop_colour(backdrop).unwrap_or(tiny_skia::Color::WHITE));
     resvg::render(
         &tree,
         tiny_skia::Transform::from_scale(scale, scale).pre_translate(-ox, -oy),
@@ -836,6 +906,40 @@ pub struct CreateParams {
 pub struct OpenParams {
     /// The project id to open (from `list_projects`).
     pub id: i64,
+}
+
+#[derive(Deserialize, schemars::JsonSchema)]
+pub struct ImportParams {
+    /// The SVG markup, as read from the file.
+    pub svg: String,
+    /// The file it came from: an absolute path on your machine. nib records it (list_projects
+    /// shows it as `origin`) so this project can be found again and the touched-up drawing written
+    /// back to it. Omit only for SVG that isn't a file.
+    #[serde(default)]
+    pub path: Option<String>,
+    /// A name for the project. Defaults to the file's name without its extension.
+    #[serde(default)]
+    pub name: Option<String>,
+    /// When a project already holds this `path`, replace its document with `svg`. Without it the
+    /// import is refused: that project may hold the human's touch-ups that the file doesn't.
+    #[serde(default)]
+    pub replace: Option<bool>,
+    /// What the artwork is meant to sit on: `dark` for a dark-theme logo (light strokes),
+    /// `light`, or a `#rrggbb` colour. Saved with the project; the human's canvas and
+    /// render_document both show it.
+    #[serde(default)]
+    pub backdrop: Option<String>,
+}
+
+#[derive(Deserialize, schemars::JsonSchema)]
+pub struct ShowParams {
+    /// The project to put on the human's screen. Defaults to the active project.
+    #[serde(default)]
+    pub id: Option<i64>,
+    /// Set what the artwork is seen against while showing it: `dark`, `light`, a `#rrggbb`
+    /// colour, or `none` for the human's own default. Saved with the project.
+    #[serde(default)]
+    pub backdrop: Option<String>,
 }
 
 #[derive(Deserialize, schemars::JsonSchema)]
@@ -1436,6 +1540,102 @@ impl NibMcp {
     }
 
     #[tool(
+        description = "Import an SVG file into a new project, make it active, and open it on the human's screen — what to call when they ask to open or touch up a file in nib (\"open the logo we just made in nib\"). Read the file yourself and pass its markup plus its absolute `path`; with two files (a light and a dark logo), import each, giving the dark one backdrop: 'dark'. When they're done, get_svg and write the result back to the path. Refused when a project already holds that path, since it may carry touch-ups the file doesn't: `show` that one instead, or pass replace: true to overwrite it with the file."
+    )]
+    async fn import_svg(
+        &self,
+        Parameters(p): Parameters<ImportParams>,
+        ctx: RequestContext<RoleServer>,
+    ) -> Result<String, ErrorData> {
+        let user = self.user(&ctx).await?;
+        nib_core::model::document::parse_svg(&p.svg)
+            .map_err(|e| bad(format!("not an SVG nib can open: {e}")))?;
+        let path = p.path.as_deref().map(str::trim).filter(|s| !s.is_empty());
+        let name = p
+            .name
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string)
+            .or_else(|| {
+                path.and_then(|f| std::path::Path::new(f).file_stem())
+                    .map(|s| s.to_string_lossy().into_owned())
+            })
+            .unwrap_or_else(|| "imported".to_string());
+        let existing = match path {
+            Some(f) => db::project_by_origin(&self.pool, user.id, f)
+                .await
+                .map_err(|e| bad(e.to_string()))?,
+            None => None,
+        };
+        let (id, name, verb) = match existing {
+            Some(prev) if p.replace != Some(true) => {
+                return Err(bad(format!(
+                    "project {} (\"{}\") already holds {}, last changed in nib {}. It may have \
+                     touch-ups the file doesn't: `show` it to open it as it is (and get_svg to write \
+                     those back), or call again with replace: true to overwrite it with this file.",
+                    prev.id,
+                    prev.name,
+                    path.unwrap_or_default(),
+                    prev.updated_at
+                )));
+            }
+            Some(prev) => {
+                session::import_document(&self.pool, &self.sessions, prev.id, &p.svg, None)
+                    .await
+                    .map_err(|e| match e {
+                        session::ImportError::Markup(e) => bad(e),
+                        session::ImportError::Db(e) => bad(e.to_string()),
+                    })?;
+                (prev.id, prev.name, "replaced")
+            }
+            None => {
+                let id = db::create_imported_project(&self.pool, user.id, &name, &p.svg, path)
+                    .await
+                    .map_err(|e| bad(e.to_string()))?;
+                (id, name, "imported")
+            }
+        };
+        *session::lock(&self.active) = Some(id);
+        if let Some(b) = p.backdrop.as_deref() {
+            self.set_backdrop(&user, id, b).await?;
+        }
+        let shown = self.show_in_browser(&user, id, &name);
+        Ok(format!(
+            "{verb} \"{name}\" as project {id} (now active); {shown}. call get_document for its outline"
+        ))
+    }
+
+    #[tool(
+        description = "Put a project on the human's screen: their nib browser tab switches to it, and it becomes your active project. Use it when they ask to see a drawing, or to bring back one you imported earlier (list_projects shows each project's `origin` file). Defaults to the active project."
+    )]
+    async fn show(
+        &self,
+        Parameters(p): Parameters<ShowParams>,
+        ctx: RequestContext<RoleServer>,
+    ) -> Result<String, ErrorData> {
+        let user = self.user(&ctx).await?;
+        let id = match p.id {
+            Some(id) => id,
+            None => session::lock(&self.active)
+                .ok_or_else(|| bad("no project open — pass an id from list_projects"))?,
+        };
+        let project = db::get_project(&self.pool, user.id, id)
+            .await
+            .map_err(|e| bad(e.to_string()))?
+            .ok_or_else(|| bad(format!("no such project: {id}")))?;
+        *session::lock(&self.active) = Some(id);
+        if let Some(b) = p.backdrop.as_deref() {
+            self.set_backdrop(&user, id, b).await?;
+        }
+        let shown = self.show_in_browser(&user, id, &project.name);
+        Ok(format!(
+            "\"{}\" (project {id}) is active; {shown}",
+            project.name
+        ))
+    }
+
+    #[tool(
         description = "Rename one of your projects. This renames the PROJECT, not a shape inside it — use `rename` for a shape."
     )]
     async fn rename_project(
@@ -1530,7 +1730,7 @@ impl NibMcp {
     }
 
     #[tool(
-        description = "Render the active project to a PNG and return it as an image, so you can SEE the drawing and verify it reads correctly (get_document gives structure; this gives pixels). Image-heavy — render at checkpoints, not after every edit; pass a smaller `width` for a cheap glance, or `around` a shape/group name (or an explicit x/y/w/h) to crop in on just that part instead of re-rendering everything. Composited on white; labels render with the server's fonts, which may substitute a different face than the author saw."
+        description = "Render the active project to a PNG and return it as an image, so you can SEE the drawing and verify it reads correctly (get_document gives structure; this gives pixels). Image-heavy — render at checkpoints, not after every edit; pass a smaller `width` for a cheap glance, or `around` a shape/group name (or an explicit x/y/w/h) to crop in on just that part instead of re-rendering everything. Composited on the document's backdrop (white when it has none); labels render with the server's fonts, which may substitute a different face than the author saw."
     )]
     async fn render_document(
         &self,
@@ -1539,10 +1739,11 @@ impl NibMcp {
     ) -> Result<CallToolResult, ErrorData> {
         let user = self.user(&ctx).await?;
         let sess = self.active_session(&user).await?;
-        let (svg, region) = {
+        let (svg, backdrop, region) = {
             let s = session::lock(&sess);
             let svg = s.editor.to_svg();
             let doc = s.editor.doc().ok_or_else(|| bad("no document"))?;
+            let backdrop = doc.backdrop.clone();
             // The rendered tree's origin is the viewBox origin, so a caller's viewBox coordinates
             // shift by it before they mean pixels.
             let (ox, oy) = (doc.view_box.min_x, doc.view_box.min_y);
@@ -1577,11 +1778,11 @@ impl NibMcp {
                     None => None,
                 },
             };
-            (svg, region)
+            (svg, backdrop, region)
         };
         let target = p.width.unwrap_or(512.0).clamp(128.0, 1024.0) as f32;
         let region = region.map(|(x, y, w, h)| (x as f32, y as f32, w as f32, h as f32));
-        let png = render_png_region(&svg, target, region)
+        let png = render_png_region(&svg, target, backdrop.as_deref(), region)
             .map_err(|e| bad(format!("render failed: {e}")))?;
         let b64 = BASE64_STANDARD.encode(&png);
         Ok(CallToolResult::success(vec![Content::image(
@@ -2887,9 +3088,9 @@ mod tests {
     use serde_json::json;
 
     use super::{
-        component_info, find_by_name, mirrored_name, node_path_indices, node_uids_for_name,
-        own_angle, path_bounds, pick_label, rectangle_angle, render_png_region, resolve_targets,
-        uids_by_id, union_bounds,
+        BACKDROP_DARK, component_info, find_by_name, mirrored_name, node_path_indices,
+        node_uids_for_name, own_angle, parse_backdrop, path_bounds, pick_label, rectangle_angle,
+        render_png_region, resolve_targets, uids_by_id, union_bounds,
     };
 
     #[test]
@@ -3270,18 +3471,36 @@ mod tests {
             let pm = super::tiny_skia::Pixmap::decode_png(&png).unwrap();
             pm.pixels().iter().filter(|p| p.red() < 128).count()
         };
-        let corner = render_png_region(svg, 64.0, Some((0.0, 0.0, 40.0, 40.0))).unwrap();
-        let middle = render_png_region(svg, 64.0, Some((80.0, 80.0, 40.0, 40.0))).unwrap();
+        let corner = render_png_region(svg, 64.0, None, Some((0.0, 0.0, 40.0, 40.0))).unwrap();
+        let middle = render_png_region(svg, 64.0, None, Some((80.0, 80.0, 40.0, 40.0))).unwrap();
         assert!(ink(corner) > 100, "the crop framed the mark");
         assert_eq!(ink(middle), 0, "empty space renders empty");
         // A zero-sized region is refused rather than allocating a degenerate pixmap.
-        assert!(render_png_region(svg, 64.0, Some((0.0, 0.0, 0.0, 10.0))).is_err());
+        assert!(render_png_region(svg, 64.0, None, Some((0.0, 0.0, 0.0, 10.0))).is_err());
+    }
+
+    #[test]
+    fn renders_on_the_documents_backdrop() {
+        // Light strokes, as a dark-theme logo has: on white they'd be all but invisible.
+        let svg = r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 10 10"><path d="M1 1h8" stroke="#ededed"/></svg>"##;
+        let dark = parse_backdrop("Dark").unwrap();
+        assert_eq!(dark.as_deref(), Some(BACKDROP_DARK));
+        let png = render_png_region(svg, 128.0, dark.as_deref(), None).expect("render");
+        let pm = resvg::tiny_skia::Pixmap::decode_png(&png).expect("decode");
+        assert_eq!(
+            &pm.data()[..3],
+            &[0x14, 0x16, 0x1a],
+            "corner is the backdrop"
+        );
+        assert_eq!(parse_backdrop("#ABC").unwrap().as_deref(), Some("#abc"));
+        assert_eq!(parse_backdrop("none").unwrap(), None);
+        assert!(parse_backdrop("url(x)").is_err());
     }
 
     #[test]
     fn renders_svg_to_png() {
         let svg = r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100"><rect width="100" height="100" fill="#3f86d4"/><circle cx="50" cy="50" r="30" fill="#ffd85e"/></svg>"##;
-        let png = render_png_region(svg, 640.0, None).expect("render");
+        let png = render_png_region(svg, 640.0, None, None).expect("render");
         assert_eq!(&png[..4], b"\x89PNG", "PNG magic bytes");
         let pm = resvg::tiny_skia::Pixmap::decode_png(&png).expect("decode");
         // viewBox 100×100 scaled so the longest side is 640.
@@ -3302,7 +3521,7 @@ mod tests {
     #[test]
     fn render_resolves_use_of_a_component_def_for_every_instance() {
         let svg = r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 200 100"><defs><g id="die"><rect x="0" y="0" width="40" height="40" fill="#3f86d4"/></g></defs><use href="#die" x="10" y="30"/><use href="#die" x="120" y="30"/></svg>"##;
-        let png = render_png_region(svg, 200.0, None).expect("render");
+        let png = render_png_region(svg, 200.0, None, None).expect("render");
         let pm = resvg::tiny_skia::Pixmap::decode_png(&png).expect("decode");
         assert_eq!((pm.width(), pm.height()), (200, 100));
         let px = |x: u32, y: u32| {
@@ -3377,7 +3596,7 @@ mod tests {
         assert!(!svg_out.contains("<text"), "label converted: {svg_out}");
         assert!(svg_out.contains("<path"), "…into a path: {svg_out}");
         // And it renders without any font loaded, which is the whole point.
-        let png = render_png_region(&svg_out, 200.0, None).expect("render");
+        let png = render_png_region(&svg_out, 200.0, None, None).expect("render");
         let pm = resvg::tiny_skia::Pixmap::decode_png(&png).expect("decode");
         assert!(
             pm.data().as_chunks::<4>().0.iter().any(|p| p[0] < 235),

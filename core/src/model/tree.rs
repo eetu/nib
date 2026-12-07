@@ -31,6 +31,57 @@ const GEOMETRY_ATTRS: [&str; 14] = [
     "x", "y", "width", "height", "cx", "cy", "r", "rx", "ry", "x1", "y1", "x2", "y2", "points",
 ];
 
+/// The root `<svg>` attributes that reach its content (`Tree::root_presentation`): the inherited
+/// presentation properties, the group-level ones that apply to everything inside, and `style`.
+const ROOT_PRESENTATION: [&str; 46] = [
+    "style",
+    "color",
+    "fill",
+    "fill-opacity",
+    "fill-rule",
+    "stroke",
+    "stroke-width",
+    "stroke-opacity",
+    "stroke-linecap",
+    "stroke-linejoin",
+    "stroke-miterlimit",
+    "stroke-dasharray",
+    "stroke-dashoffset",
+    "paint-order",
+    "vector-effect",
+    "marker",
+    "marker-start",
+    "marker-mid",
+    "marker-end",
+    "clip-rule",
+    "font",
+    "font-family",
+    "font-size",
+    "font-size-adjust",
+    "font-stretch",
+    "font-style",
+    "font-variant",
+    "font-weight",
+    "letter-spacing",
+    "word-spacing",
+    "text-anchor",
+    "dominant-baseline",
+    "direction",
+    "writing-mode",
+    "text-rendering",
+    "shape-rendering",
+    "image-rendering",
+    "color-interpolation",
+    "color-interpolation-filters",
+    "visibility",
+    "opacity",
+    "filter",
+    "mask",
+    "clip-path",
+    "mix-blend-mode",
+    "isolation",
+];
+
 /// Element tags nib can turn into editable anchor-node geometry (subpaths). `<path>` parses its
 /// `d`; the primitives convert to the same shape builders drawn shapes use. Anything else stays
 /// a structured-but-opaque node (E4/E5 promote text/image/use/defs).
@@ -373,6 +424,65 @@ fn escape_attr(s: &str) -> String {
     s.replace('&', "&amp;")
         .replace('<', "&lt;")
         .replace('"', "&quot;")
+}
+
+/// Plain text as the raw XML a `Node::Text` holds.
+pub fn escape_text(s: &str) -> String {
+    s.replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
+}
+
+/// The characters a `Node::Text`'s raw XML stands for: character and predefined entity references
+/// decoded, CDATA sections unwrapped. Text nodes keep their source bytes so an untouched label
+/// re-emits exactly, which means everything that *reads* the words — the canvas, the Inspector,
+/// shaping — has to come through here, or `in&#160;umpio` renders as those nine characters. An
+/// unknown entity (one a DTD would define) is left as written.
+pub fn xml_text(raw: &str) -> String {
+    let mut out = String::with_capacity(raw.len());
+    let mut rest = raw;
+    while let Some(i) = rest.find(['&', '<']) {
+        out.push_str(&rest[..i]);
+        rest = &rest[i..];
+        if let Some(body) = rest.strip_prefix("<![CDATA[") {
+            let end = body.find("]]>").unwrap_or(body.len());
+            out.push_str(&body[..end]);
+            rest = body.get(end + 3..).unwrap_or("");
+            continue;
+        }
+        let decoded = rest
+            .strip_prefix('&')
+            .and_then(|r| r.find(';').filter(|&j| j <= 10).map(|j| (&r[..j], j + 2)))
+            .and_then(|(name, len)| {
+                let c = match name {
+                    "amp" => '&',
+                    "lt" => '<',
+                    "gt" => '>',
+                    "quot" => '"',
+                    "apos" => '\'',
+                    _ => {
+                        let code = match name.strip_prefix("#x").or(name.strip_prefix("#X")) {
+                            Some(hex) => u32::from_str_radix(hex, 16).ok()?,
+                            None => name.strip_prefix('#')?.parse().ok()?,
+                        };
+                        char::from_u32(code)?
+                    }
+                };
+                Some((c, len))
+            });
+        match decoded {
+            Some((c, len)) => {
+                out.push(c);
+                rest = &rest[len..];
+            }
+            None => {
+                out.push_str(&rest[..1]);
+                rest = &rest[1..];
+            }
+        }
+    }
+    out.push_str(rest);
+    out
 }
 
 /// A fresh, globally-unique node id. Minted once at creation (parse or a drawn/group op) and then
@@ -756,11 +866,17 @@ fn is_blanked(node: &Node) -> bool {
     )
 }
 
-/// Does this element hold **significant** content — non-blank text or opaque/CDATA nodes, or an
-/// explicit `xml:space="preserve"`? `<text>`/`<tspan>`/`<title>`/`<style>`/`<script>` do, and
-/// re-indenting them would change what renders, so their children emit inline + verbatim.
-fn has_inline_content(attrs: &[(String, String)], children: &[Node]) -> bool {
-    if attr(attrs, "xml:space") == Some("preserve") {
+/// Elements whose inter-child whitespace renders. Inside a label the gap between two `<tspan>`s is
+/// a space on screen, so a `<text>` made only of tspans — which has no non-blank text of its own —
+/// still can't be re-indented: "in&#160;<tspan>umpio</tspan><tspan>.</tspan>" would read
+/// "umpio ." on the next export.
+const TEXT_CONTENT: [&str; 3] = ["text", "tspan", "textPath"];
+
+/// Does this element hold **significant** content — a label, non-blank text or opaque/CDATA
+/// nodes, or an explicit `xml:space="preserve"`? `<text>`/`<tspan>`/`<title>`/`<style>`/`<script>`
+/// do, and re-indenting them would change what renders, so their children emit inline + verbatim.
+fn has_inline_content(tag: &str, attrs: &[(String, String)], children: &[Node]) -> bool {
+    if TEXT_CONTENT.contains(&tag) || attr(attrs, "xml:space") == Some("preserve") {
         return true;
     }
     children
@@ -797,7 +913,7 @@ fn emit_pretty(node: &Node, out: &mut String, precision: usize, depth: usize) {
             let baked = boolean_op
                 .as_deref()
                 .and_then(|op| baked_boolean(children, op, precision));
-            let inline = baked.is_none() && has_inline_content(attrs, children);
+            let inline = baked.is_none() && has_inline_content(tag, attrs, children);
             let kids: Vec<&Node> = match (&baked, inline) {
                 (Some(_), _) => Vec::new(),
                 (None, true) => children.iter().collect(), // verbatim: keep every byte
@@ -1152,7 +1268,7 @@ fn collect_runs(
         match child {
             Node::Text(text) => {
                 out.push(TextRun {
-                    text: text.clone(),
+                    text: xml_text(text),
                     x: pending.0.take(),
                     y: pending.1.take(),
                     font_size: props.size,
@@ -1422,6 +1538,23 @@ impl Tree {
         }
     }
 
+    /// The root `<svg>`'s presentation attributes: what its children inherit (`fill="none"`, a
+    /// shared `stroke` or font) or what applies to all of them (`opacity`, `filter`). The canvas
+    /// draws only the children, inside an `<svg>` of its own, so it re-applies these to the group
+    /// that stands in for the root; without them a logo whose outlines rely on a root
+    /// `fill="none"` paints every outline solid black. Viewport attributes (`viewBox`, `width`,
+    /// `xmlns`, …) are the canvas's business and stay out, as does anything not on the list.
+    pub fn root_presentation(&self) -> IndexMap<String, String> {
+        match &self.root {
+            Node::Element { attrs, .. } => attrs
+                .iter()
+                .filter(|(k, _)| ROOT_PRESENTATION.contains(&k.as_str()))
+                .cloned()
+                .collect(),
+            _ => IndexMap::new(),
+        }
+    }
+
     /// Project the flat `<path>` view the editor/frontend runs on out of the tree, in document
     /// order — the bridge that lets the `Editor` be tree-backed while the paths UI keeps working.
     /// Every editable shape element (`path`/`rect`/`circle`/… via `shape_subpaths`) becomes a
@@ -1536,7 +1669,7 @@ impl Tree {
                 if original_close.is_empty() {
                     *original_close = format!("</{tag}>");
                 }
-                *children = vec![Node::Text(text.to_string())];
+                *children = vec![Node::Text(escape_text(text))];
                 *edited = true;
                 true
             }
@@ -1739,7 +1872,7 @@ impl Tree {
             uid,
             "text",
             attrs,
-            vec![Node::Text(text.to_string())],
+            vec![Node::Text(escape_text(text))],
         ));
     }
 
@@ -2498,7 +2631,7 @@ fn to_render(node: &Node) -> Option<RenderNode> {
             hidden: *hidden,
             boolean_op: boolean_op.clone(),
         }),
-        Node::Text(s) => Some(RenderNode::Text { text: s.clone() }),
+        Node::Text(s) => Some(RenderNode::Text { text: xml_text(s) }),
         Node::Comment(_) | Node::Other(_) => None,
     }
 }
@@ -2738,6 +2871,58 @@ mod tests {
         assert!(!serialize_tree(&tree).contains("font-size"));
         assert!(!tree.set_node_attr(&uid, "font-size", None));
         assert!(!tree.set_node_attr("nope", "x", Some("1")));
+    }
+
+    #[test]
+    fn xml_text_decodes_references_and_unwraps_cdata() {
+        assert_eq!(xml_text("in&#160;umpio"), "in\u{a0}umpio");
+        assert_eq!(xml_text("&#xA0;&lt;&gt;&amp;&quot;&apos;"), "\u{a0}<>&\"'");
+        assert_eq!(xml_text("<![CDATA[a<b & c]]>!"), "a<b & c!");
+        // Unknown or malformed references stay as written.
+        assert_eq!(xml_text("&nbsp; & &#zz; &"), "&nbsp; & &#zz; &");
+        assert_eq!(xml_text(&escape_text("a < b & c > d")), "a < b & c > d");
+    }
+
+    #[test]
+    fn label_words_are_read_decoded_and_written_escaped() {
+        let mut tree = parse_tree(
+            r#"<svg xmlns="http://www.w3.org/2000/svg"><text>stays in&#160;<tspan>umpio</tspan></text></svg>"#,
+        )
+        .unwrap();
+        let RenderNode::Element { uid, children, .. } = &tree.render_children()[0] else {
+            panic!("expected the <text>");
+        };
+        assert_eq!(
+            children[0],
+            RenderNode::Text {
+                text: "stays in\u{a0}".into()
+            }
+        );
+        let uid = uid.clone();
+        let info = tree.text_info(&uid).unwrap();
+        assert_eq!(info.text, "stays in\u{a0}umpio");
+        // Typed words that are markup characters must not become markup on export.
+        assert!(tree.set_node_text(&uid, "a < b & c"));
+        let out = serialize_tree(&tree);
+        assert!(out.contains(">a &lt; b &amp; c</text>"), "{out}");
+        assert_eq!(tree.text_info(&uid).unwrap().text, "a < b & c");
+        assert!(parse_tree(&out).is_ok(), "{out}");
+    }
+
+    #[test]
+    fn root_presentation_keeps_what_children_inherit() {
+        let tree = parse_tree(
+            r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 10 10" width="10" fill="none" stroke-width="2" role="img"><path d="M0 0L1 1"/></svg>"#,
+        )
+        .unwrap();
+        let attrs = tree.root_presentation();
+        assert_eq!(
+            attrs.into_iter().collect::<Vec<_>>(),
+            [
+                ("fill".to_string(), "none".to_string()),
+                ("stroke-width".to_string(), "2".to_string())
+            ]
+        );
     }
 
     #[test]
