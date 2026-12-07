@@ -6,6 +6,8 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.2.0] - 2026-12-07
+
 Four tracks since 0.1.0: documents became files in a folder (and nib can run on one of yours), the
 editor grew the last of its 1.0 tools, the MCP surface grew from "place shapes" into something you
 can actually draw with, and the interface was rearranged to the shape the whole family is meant to
@@ -340,5 +342,6 @@ and exposes its editing engine to an LLM over MCP.
 - The seeded `developer` user and its `nib-dev-token` are dev-only (`NIB_DEV_AUTH`); production
   creates no default account.
 
-[Unreleased]: https://github.com/eetu/nib/compare/v0.1.0...HEAD
+[Unreleased]: https://github.com/eetu/nib/compare/v0.2.0...HEAD
+[0.2.0]: https://github.com/eetu/nib/releases/tag/v0.2.0
 [0.1.0]: https://github.com/eetu/nib/releases/tag/v0.1.0
