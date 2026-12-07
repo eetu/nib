@@ -69,6 +69,8 @@ pub struct ProjectMeta {
     pub id: i64,
     pub name: String,
     pub updated_at: String,
+    /// The file it was imported from, when an MCP client imported one (`migrations/0007`).
+    pub origin: Option<String>,
 }
 
 /// A full project row. `model` is the native document model JSON (the source of truth); `svg` is a
@@ -87,6 +89,8 @@ pub struct Project {
     /// `migrations/0005`. A client echoes it back as `If-Match` on `PUT` so a replacement that
     /// would land on top of one it never saw is refused instead of silently winning.
     pub generation: i64,
+    /// The file it was imported from, when an MCP client imported one (`migrations/0007`).
+    pub origin: Option<String>,
 }
 
 /// Open (creating if missing) the SQLite database at `url` and run migrations.
@@ -230,7 +234,8 @@ pub async fn list_projects(
     user_id: i64,
 ) -> Result<Vec<ProjectMeta>, sqlx::Error> {
     sqlx::query_as::<_, ProjectMeta>(
-        "select id, name, updated_at from projects where user_id = ? order by updated_at desc",
+        "select id, name, updated_at, origin from projects where user_id = ? \
+         order by updated_at desc",
     )
     .bind(user_id)
     .fetch_all(pool)
@@ -243,7 +248,7 @@ pub async fn get_project(
     id: i64,
 ) -> Result<Option<Project>, sqlx::Error> {
     sqlx::query_as::<_, Project>(
-        "select id, user_id, name, model, svg, created_at, updated_at, generation \
+        "select id, user_id, name, model, svg, created_at, updated_at, generation, origin \
          from projects where id = ? and user_id = ?",
     )
     .bind(id)
@@ -258,13 +263,41 @@ pub async fn create_project(
     name: &str,
     svg: &str,
 ) -> Result<i64, sqlx::Error> {
-    let res = sqlx::query("insert into projects (user_id, name, svg) values (?, ?, ?)")
+    create_imported_project(pool, user_id, name, svg, None).await
+}
+
+/// Create a project from a file, recording where it came from (`migrations/0007`).
+pub async fn create_imported_project(
+    pool: &SqlitePool,
+    user_id: i64,
+    name: &str,
+    svg: &str,
+    origin: Option<&str>,
+) -> Result<i64, sqlx::Error> {
+    let res = sqlx::query("insert into projects (user_id, name, svg, origin) values (?, ?, ?, ?)")
         .bind(user_id)
         .bind(name)
         .bind(svg)
+        .bind(origin)
         .execute(pool)
         .await?;
     Ok(res.last_insert_rowid())
+}
+
+/// The caller's project imported from `origin`, if any — the most recently changed one.
+pub async fn project_by_origin(
+    pool: &SqlitePool,
+    user_id: i64,
+    origin: &str,
+) -> Result<Option<ProjectMeta>, sqlx::Error> {
+    sqlx::query_as::<_, ProjectMeta>(
+        "select id, name, updated_at, origin from projects where user_id = ? and origin = ? \
+         order by updated_at desc limit 1",
+    )
+    .bind(user_id)
+    .bind(origin)
+    .fetch_optional(pool)
+    .await
 }
 
 /// Rename a project. Ownership-scoped in the statement itself, so a non-owner's rename simply

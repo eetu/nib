@@ -214,6 +214,12 @@ pub struct SvgDocument {
     /// no-op. So a chosen size is exported verbatim.
     #[serde(rename = "viewBoxExplicit", skip_serializing_if = "is_false", default)]
     pub view_box_explicit: bool,
+    /// The colour the artwork is meant to be seen against — a dark-theme logo on dark — as
+    /// `#rrggbb`: behind it on the canvas, under it in `render_document`. A nib annotation like
+    /// `locked`: it rides the model and is never written to SVG, which has no notion of a
+    /// backdrop. `None` = transparent (the canvas shows its checker).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub backdrop: Option<String>,
     /// Gradient paints, injected into a `<defs>` on export (empty = none).
     #[serde(default)]
     pub gradients: Vec<Gradient>,

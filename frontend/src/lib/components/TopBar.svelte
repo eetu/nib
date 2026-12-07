@@ -17,6 +17,7 @@
   import { tools } from "$lib/stores/tool.svelte";
   import { workspace } from "$lib/stores/workspace.svelte";
 
+  import BackdropSwitch from "./BackdropSwitch.svelte";
   import Popover from "./Popover.svelte";
   import Wordmark from "./Wordmark.svelte";
 
@@ -108,6 +109,7 @@
   </div>
 
   <div class="group">
+    <BackdropSwitch />
     <Popover icon={Magnet} title="snap & grid" align="right">
       <label class="snaprow">
         <input type="checkbox" bind:checked={tools.snapEnabled} /> snap to points

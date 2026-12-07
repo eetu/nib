@@ -37,7 +37,7 @@ pub async fn ws_handler(
     ws.on_upgrade(move |socket| handle_socket(socket, id, user, st))
 }
 
-async fn resolve(st: &AppState, parts: &Parts, token: Option<&str>) -> Option<User> {
+pub(crate) async fn resolve(st: &AppState, parts: &Parts, token: Option<&str>) -> Option<User> {
     if let Ok(user) = auth::resolve(st, parts, auth::Tiers::SESSION).await {
         return Some(user);
     }
@@ -49,7 +49,7 @@ async fn resolve(st: &AppState, parts: &Parts, token: Option<&str>) -> Option<Us
 
 /// Close with a real code + reason. The socket used to close with a bare `Close(None)`, so the SPA
 /// couldn't tell a bad token from someone else's project from a server fault.
-async fn reject(socket: &mut WebSocket, reason: &'static str) {
+pub(crate) async fn reject(socket: &mut WebSocket, reason: &'static str) {
     let _ = socket
         .send(Message::Close(Some(CloseFrame {
             code: close_code::POLICY,

@@ -441,6 +441,12 @@ class DocumentStore {
     return (this.#wasm?.renderTree() as RenderNode[]) ?? [];
   }
 
+  /** The root `<svg>`'s presentation attributes (`fill="none"`, a shared stroke, fonts, …): the
+   *  canvas renders only the root's children, so these go on the group standing in for it. */
+  rootPresentation(): Record<string, string> {
+    return (this.#wasm?.rootPresentation() as Record<string, string>) ?? {};
+  }
+
   /** Gradients defined in the imported source `<defs>` — parsed from the render tree, keyed by
    *  id. These are NOT nib's editable `doc.gradients` (which it injects on export); they render
    *  verbatim from the tree, so a `url(#id)` fill can display its actual stops even though the
@@ -1418,6 +1424,18 @@ class DocumentStore {
     if (this.#apply({ type: "setViewBox", minX, minY, width, height })) {
       this.commit();
       this.#sync();
+    }
+  }
+
+  /** Set what the artwork is meant to be seen against (`#rrggbb`), or `null` for transparent (the
+   *  checker). Saved with the document (and synced), never exported — so it leaves `dirty` alone:
+   *  saving would write the same file, and a lit save button says otherwise. */
+  setBackdrop(color: string | null): void {
+    if (this.#apply({ type: "setBackdrop", color })) {
+      const dirty = this.dirty;
+      this.commit();
+      this.dirty = dirty;
+      this.#persist();
     }
   }
 

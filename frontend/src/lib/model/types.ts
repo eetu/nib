@@ -151,6 +151,9 @@ export type SvgDocument = {
   paths: PathElement[];
   /** Gradient paints, injected into a `<defs>` on export. */
   gradients?: Gradient[];
+  /** What the artwork is meant to be seen against (`#rrggbb`), e.g. dark for a dark-theme logo.
+   *  Saved with the document, never exported; absent = transparent (the checker). */
+  backdrop?: string | null;
 };
 
 /** A `<text>` label's type-setting, as the core reads it off the document (`Editor.textInfo`) —

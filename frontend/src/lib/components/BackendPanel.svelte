@@ -35,6 +35,14 @@
     else if (account.error) error = account.error;
   });
 
+  // An MCP import adds a project behind this panel's back; re-list when one is announced.
+  let listedVersion = sync.listVersion;
+  $effect(() => {
+    if (sync.listVersion === listedVersion) return;
+    listedVersion = sync.listVersion;
+    void refresh();
+  });
+
   // Loading-then-attaching lives in the sync store, not here: a reload has to do exactly the same
   // thing with no panel mounted, and two copies of it are two chances to drift.
   async function openProject(id: number) {
@@ -150,7 +158,7 @@
             onclick={() => openProject(p.id)}
             ondblclick={() => startRename(p)}
             oncontextmenu={(e) => projectMenu(e, p)}
-            title="click to open · double-click to rename · right-click for more"
+            title={`${p.origin ? `from ${p.origin}\n` : ""}click to open · double-click to rename · right-click for more`}
           >
             {p.name}
           </button>

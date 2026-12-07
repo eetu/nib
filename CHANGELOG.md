@@ -73,8 +73,18 @@ the end.
   - `get_document` reports a **rotated shape's own size and angle** beside its document-axis box —
     a 57×74 frame tilted 26° reads 84×92 on the page, which is nobody's idea of its size — and its
     bounds now include control handles, or an arc drawn from two anchors reports height 0.
+- **"Open the logo we just made in nib."** MCP `import_svg` turns a file the client read off its own
+  disk into a project, remembering the path so it can be found again and written back. `show`
+  switches the human's open tab to any project, and if no tab is open yet, the next one to load
+  within 10 minutes picks it up.
+- **A document carries its backdrop.** Choose transparent, light or dark (or any hex, through MCP)
+  from the header. It's saved and synced with the document, so a dark logo opens on dark for
+  everyone, and `render_document` composites on it. It is never written to the SVG.
 
 ### Changed
+
+- The canvas background setting is gone from Settings: the header backdrop switcher sets it for
+  each document instead.
 
 - **A bearer token is stored hashed, and is shown once.** The database held it in the clear, which
   meant every nightly snapshot of `/var/lib/nib` carried live credentials — and snapshots get
@@ -162,6 +172,11 @@ the end.
 
 ### Fixed
 
+- A logo relying on a root `fill="none"` no longer paints its outlines solid black on the canvas.
+- Character references in labels (`&#160;`, `&amp;`) render as the characters they name, and a
+  typed `&` exports as valid XML.
+- Canonical export no longer re-indents a label made only of `<tspan>`s, which put visible spaces
+  between its runs.
 - **Concurrent co-editing hit `database is locked`.** SQLite's default rollback journal excludes
   readers for the duration of a write, so the human's `PUT`, the LLM's op and a page load landing
   together failed under ordinary use rather than under load. WAL lets readers run alongside the

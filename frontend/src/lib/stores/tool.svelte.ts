@@ -24,7 +24,7 @@ export type ToolId =
  * The stroke used to be `currentColor`, which followed the UI theme — clever, and wrong for three
  * reasons that compounded. nib's job is producing a FILE: a path exported as
  * `stroke="currentColor"` renders a different colour in every context it lands in. The artwork is
- * judged against `settings.canvasBg`, which is deliberately orthogonal to the UI theme, so a
+ * judged against the document's backdrop, which is deliberately orthogonal to the UI theme, so a
  * stroke that changed when you flipped the chrome to dark was answering the wrong question. And
  * it made the eyedropper useless — every shape you'd drawn carried the same deferred keyword, so
  * sampling any of them returned the same resolved grey, always.

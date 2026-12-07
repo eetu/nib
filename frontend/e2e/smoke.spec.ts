@@ -3475,3 +3475,78 @@ test("revert goes back to the saved file, after asking", async ({ page }) => {
   await page.getByRole("dialog").getByRole("button", { name: "revert" }).click();
   await expect(page.locator("svg.canvas g.artwork path")).toHaveAttribute("d", saved ?? "");
 });
+
+test("a document renders the way its root and its entities say", { tag: "@cross" }, async ({
+  page,
+}) => {
+  await page.goto("/");
+  await page.locator("header").getByRole("button", { name: "paste svg", exact: true }).click();
+  await page
+    .locator("textarea")
+    .fill(
+      `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100" fill="none"><g stroke="#525252"><path d="M20 20 H80 V80 H20 Z"/></g><text x="10" y="95">stays in&#160;<tspan>umpio</tspan></text></svg>`,
+    );
+  await page.keyboard.press("Meta+Enter");
+  // The outline inherits the root fill="none": see-through, not painted black.
+  const outline = page.locator("svg.canvas g.artwork path");
+  await expect(outline).toBeAttached();
+  expect(await outline.evaluate((el) => getComputedStyle(el).fill)).toBe("none");
+  // A character reference is a character, not its spelling.
+  const label = page.locator("svg.canvas g.artwork text");
+  expect(await label.textContent()).toBe("stays in\u00a0umpio");
+});
+
+test("a document keeps the backdrop it is meant to be seen on, out of its svg", async ({
+  page,
+}) => {
+  await page.goto("/");
+  await page.locator("header").getByRole("button", { name: "paste svg", exact: true }).click();
+  await page
+    .locator("textarea")
+    .fill(
+      `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100"><path d="M10 50 H90" stroke="#ededed"/></svg>`,
+    );
+  await page.keyboard.press("Meta+Enter");
+  await expect(page.locator("svg.canvas g.artwork path")).toBeAttached();
+
+  // One press in the header, whatever is selected.
+  const header = page.locator("header");
+  await header.getByRole("button", { name: "dark backdrop" }).click();
+  const wrap = page.locator(".canvas-wrap");
+  await expect(wrap).toHaveCSS("background-color", "rgb(20, 22, 26)");
+  await expect(header.getByRole("button", { name: "dark backdrop" })).toHaveAttribute(
+    "aria-pressed",
+    "true",
+  );
+  // The file wouldn't change, so nothing is left to save.
+  await expect(header.locator(".dot")).toHaveCount(0);
+
+  // A nib annotation, not markup: the export never carries it.
+  await page.getByRole("button", { name: "source" }).click();
+  const src = await page.locator(".sourceview textarea").inputValue();
+  expect(src).not.toContain("14161a");
+
+  // An undo step like any other document change.
+  await page.keyboard.press("Escape");
+  await header.getByRole("button", { name: "undo" }).click();
+  await expect(wrap).toHaveAttribute("data-bg", "checker");
+
+  // A colour that isn't a preset (MCP can set any) still gets a swatch, pressed — otherwise the
+  // switcher would claim no backdrop while the canvas plainly shows one.
+  await page.waitForTimeout(500); // the session persists on a 300ms debounce
+  await page.evaluate(() => {
+    const s = JSON.parse(localStorage.getItem("nib:session") ?? "{}");
+    s.doc.backdrop = "#0b1d2a";
+    localStorage.setItem("nib:session", JSON.stringify(s));
+  });
+  await page.reload();
+  await expect(wrap).toHaveCSS("background-color", "rgb(11, 29, 42)");
+  await expect(header.getByRole("button", { name: "backdrop #0b1d2a" })).toHaveAttribute(
+    "aria-pressed",
+    "true",
+  );
+  await expect(header.getByRole("button", { name: "dark backdrop" })).toHaveAttribute(
+    "aria-pressed",
+    "false",
+  );
+});

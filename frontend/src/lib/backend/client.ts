@@ -10,7 +10,8 @@
 import { base } from "$app/paths";
 import { settings } from "$lib/stores/settings.svelte";
 
-export type ProjectMeta = { id: number; name: string; updated_at: string };
+/** `origin` is the file an MCP client imported the project from (a path on its machine). */
+export type ProjectMeta = { id: number; name: string; updated_at: string; origin?: string | null };
 // `model` is the native document-model JSON (the source of truth); `svg` is a cached export. A
 // brand-new project has an empty `model` until first opened (then the backend imports svg → model).
 export type Project = {
