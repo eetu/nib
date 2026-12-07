@@ -102,7 +102,7 @@
          backend code. Outside the hasDocument test on purpose: it's what re-opens the project on
          load, so gating it on a document already being there would be circular. -->
     {#if BACKEND}
-      {#await import("./ProjectLink.svelte") then M}
+      {#await import("./FileLink.svelte") then M}
         <M.default />
       {/await}
     {/if}

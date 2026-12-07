@@ -27,6 +27,7 @@ use axum_extra::extract::cookie::{Key, SignedCookieJar};
 use sqlx::SqlitePool;
 
 use crate::AppState;
+use crate::config::Config;
 use crate::db::{self, User};
 
 /// Signed cookie holding the authenticated OIDC subject. The rest of the profile lives in the DB,
@@ -101,6 +102,13 @@ pub fn session_sub(parts: &Parts, key: &Key) -> Option<String> {
 /// Resolve the caller against the tiers this surface accepts. Tried in order: cookie, bearer,
 /// then the dev-auth fallback.
 pub async fn resolve(state: &AppState, parts: &Parts, tiers: Tiers) -> Result<User, AuthError> {
+    if state.cfg.local {
+        // `nib serve`: reaching the loopback port past `local::trust` is the credential.
+        return db::user_by_sub(&state.pool, db::LOCAL_SUB)
+            .await
+            .map_err(|_| AuthError::Internal)?
+            .ok_or(AuthError::Internal);
+    }
     if tiers.cookie
         && let Some(sub) = session_sub(parts, &state.cookie_key)
     {
@@ -134,7 +142,11 @@ pub async fn resolve(state: &AppState, parts: &Parts, tiers: Tiers) -> Result<Us
 
 /// Bearer-only resolution for the MCP tools, which hold the raw HTTP parts rather than an
 /// extractor. Falls back to the dev identity so a local MCP client works under `just dev`.
-pub async fn mcp_user(pool: &SqlitePool, dev_auth: bool, parts: &Parts) -> Option<User> {
+pub async fn mcp_user(pool: &SqlitePool, cfg: &Config, parts: &Parts) -> Option<User> {
+    if cfg.local {
+        return db::user_by_sub(pool, db::LOCAL_SUB).await.ok().flatten();
+    }
+    let dev_auth = cfg.dev_auth;
     if let Some(token) = bearer(parts) {
         return db::user_by_token(pool, &token).await.ok().flatten();
     }

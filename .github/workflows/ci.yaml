@@ -1,14 +1,23 @@
 name: CI
 
 # Guards every push to main + all PRs: the Rust core tests, the frontend typecheck/lint/
-# format, and the Playwright browser smoke test that drives the real app on the WASM core.
+# format, the Playwright browser smoke test that drives the real app on the WASM core, and the
+# npm package's gate. A release pull request (from `X.Y.Z` or `release/X.Y.Z`, see `just
+# release`) ships itself once ready and green: Ship.
 on:
   push:
     branches: [main]
   pull_request:
+    # ready_for_review: a draft marked ready ships.
+    types: [opened, synchronize, reopened, ready_for_review]
 
 permissions:
   contents: read
+
+# A newer push to the same branch or pull request supersedes a run still going.
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
 
 jobs:
   # The backend was never compiled in CI — it now ships as a container and owns auth, so it gets
@@ -82,3 +91,127 @@ jobs:
       - name: E2E (Playwright)
         working-directory: frontend
         run: node .yarn/releases/yarn-*.cjs test:e2e
+
+  # @anarkisti/nib: typecheck, lint, and the publish smoke (pack, install, import, typecheck, run
+  # the plugin) with stand-ins for the editor and binary. The release runs it again with the real
+  # ones; this catches a broken package before a release tag exists.
+  npm:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: npm
+    steps:
+      - name: Checkout
+        uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7
+
+      - name: Install Node.js
+        uses: actions/setup-node@48b55a011bda9f5d6aeb4c2d9c7362e8dae4041e # v6
+        with:
+          node-version-file: npm/.node-version
+
+      - name: Validate & smoke
+        run: |
+          yarn() { node .yarn/releases/yarn-*.cjs "$@"; }
+          yarn install --immutable
+          yarn validate
+          yarn smoke
+
+  # A branch named for a version is a release: what its tag's release reads agrees with it.
+  release:
+    name: Release check
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.check.outputs.version }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7
+
+      - name: Install Node.js
+        uses: actions/setup-node@48b55a011bda9f5d6aeb4c2d9c7362e8dae4041e # v6
+        with:
+          node-version-file: npm/.node-version
+
+      - id: check
+        name: Version, packages, changelog and tag agree
+        env:
+          BRANCH: ${{ github.head_ref }}
+          DRAFT: ${{ github.event.pull_request.draft }}
+        run: |
+          version=$(printf '%s' "$BRANCH" |
+            sed -nE 's#^(release/)?([0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.]+)?)$#\2#p')
+          if [ -z "$version" ]; then echo "not a release branch"; exit 0; fi
+          if [ "$DRAFT" = true ]; then echo "::notice::a draft: checked when ready"; exit 0; fi
+          crate=$(awk -F'"' '/^\[workspace\.package\]/{w = 1} w && /^version *=/{print $2; exit}' Cargo.toml)
+          test "$version" = "$crate" || { echo "branch $version != Cargo.toml $crate"; exit 1; }
+          web=$(node -p 'require("./frontend/package.json").version')
+          test "$version" = "$web" || { echo "branch $version != frontend $web"; exit 1; }
+          node npm/scripts/sync-version.mjs --check
+          base="${version%%-*}"
+          awk -v v="[$base]" '$1 == "##" && $2 == v && $3 == "-" && $4 ~ /^[0-9-]+$/ {f = 1}
+            END {exit !f}' CHANGELOG.md ||
+            { echo "CHANGELOG.md has no '## [$base] - YYYY-MM-DD'"; exit 1; }
+          if git ls-remote --exit-code --tags origin "refs/tags/v$version" >/dev/null; then
+            echo "v$version is tagged already"; exit 1
+          fi
+          echo "version=$version" >>"$GITHUB_OUTPUT"
+
+  # Every job that ran passed. The one check worth requiring on main: it covers the jobs above,
+  # including the ones a branch rule doesn't name.
+  ci-gate:
+    name: CI gate
+    if: always()
+    needs: [backend, test, npm, release]
+    runs-on: ubuntu-latest
+    steps:
+      - name: Every job that ran passed
+        if: contains(needs.*.result, 'failure') || contains(needs.*.result, 'cancelled')
+        run: exit 1
+      - run: echo "every job that ran passed"
+
+  # A release pull request, ready and green, from this repository: squash-merged at the commit CI
+  # checked, tagged, and released. A draft waits; a fork never ships.
+  ship:
+    name: Ship
+    needs: [release, ci-gate]
+    if: >-
+      !cancelled()
+      && needs.release.outputs.version != ''
+      && needs.ci-gate.result == 'success'
+      && !github.event.pull_request.draft
+      && github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      pull-requests: write
+      actions: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      PR: ${{ github.event.pull_request.number }}
+      SHA: ${{ github.event.pull_request.head.sha }}
+      TAG: v${{ needs.release.outputs.version }}
+    steps:
+      # A pull request made a draft since this run began is held, not shipped.
+      - name: Merge
+        id: merge
+        run: |
+          if [ "$(gh pr view "$PR" --json isDraft --jq .isDraft)" = true ]; then
+            echo "::notice::a draft now: not shipped"; exit 0
+          fi
+          gh pr merge "$PR" --squash --match-head-commit "$SHA"
+          echo "merged=true" >>"$GITHUB_OUTPUT"
+      - name: Tag
+        if: steps.merge.outputs.merged == 'true'
+        run: |
+          merged=$(gh pr view "$PR" --json mergeCommit --jq .mergeCommit.oid)
+          gh api "repos/$GH_REPO/git/refs" -f ref="refs/tags/$TAG" -f sha="$merged"
+      # What this token merges and tags starts no workflow, so these are started by hand: the
+      # npm release, the versioned image, the `:main` image keel deploys, and the demo.
+      - name: Release, image, demo
+        if: steps.merge.outputs.merged == 'true'
+        run: |
+          gh workflow run release.yaml --ref "$TAG"
+          gh workflow run dockerimage.yaml --ref "$TAG"
+          gh workflow run dockerimage.yaml --ref main
+          gh workflow run pages.yaml --ref main

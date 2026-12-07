@@ -1,13 +1,11 @@
 <script lang="ts">
   /**
-   * The link between this canvas and a backend project — re-established on boot, and reported.
+   * The link between this canvas and a file — re-established on boot, and reported.
    *
-   * Two jobs, deliberately in one component. A reload used to leave the canvas showing a project
-   * (rehydrated from localStorage) with nothing attached to it: every edit went nowhere, and the
-   * only cue was an unhighlighted row in a panel you might never open. Putting the reattach
-   * inside that panel is what made it silent — it only ran if you happened to be on the projects
-   * tab. So the component that ANSWERS "where do my edits go?" is the one that re-establishes the
-   * answer on load, and it mounts with the header rather than with a tab.
+   * Two jobs, deliberately in one component. The component that ANSWERS "where do my edits go?"
+   * is the one that re-establishes the answer on load, and it mounts with the header rather than
+   * with a tab: a reattach inside the files panel would only run if you happened to open it, and a
+   * reload would leave the canvas showing a file with nothing attached to it.
    *
    * It reports all three states rather than only the bad one: if silence meant "fine", it would
    * also mean "this didn't render", and the state being reported is exactly the one you can't
@@ -20,33 +18,33 @@
   import { editor } from "$lib/stores/document.svelte";
 
   onMount(async () => {
-    if (sync.projectId !== null) return; // already attached — an HMR re-mount, not a fresh load
+    if (sync.path !== null) return; // already attached — an HMR re-mount, not a fresh load
     await account.load();
     if (!account.me) return;
     // Listen before restoring: a `show` waiting for this tab arrives on connect, and it wins over
     // whatever the tab had open last time.
     sync.listen();
-    // Bounded by the caller's own list, so a project since deleted (or someone else's) is a no-op.
-    if (sync.projectId === null) await sync.restore(account.me.projects.map((p) => p.id));
+    // Bounded by the caller's own list, so a file since deleted is a no-op.
+    if (sync.path === null) await sync.restore(account.me.files.map((f) => f.path));
   });
 
   const link = $derived.by(() => {
-    if (sync.projectId === null)
+    if (sync.path === null)
       return {
         kind: "local",
         label: "local copy",
-        hint: "not linked to a project — edits stay in this browser. open one from the projects tab",
+        hint: "not a file — edits stay in this browser. open one from the files tab",
       } as const;
     if (sync.status === "connected")
       return {
         kind: "live",
-        label: "synced",
-        hint: "edits stream to the project, and to anyone else editing it",
+        label: "saved",
+        hint: `edits are written to ${sync.path} as you make them, and reach anyone else editing it`,
       } as const;
     return {
       kind: "down",
       label: sync.status,
-      hint: "the project is open but its live connection is down — edits aren't reaching it",
+      hint: `${sync.path} is open but its live connection is down — edits aren't reaching it`,
     } as const;
   });
 </script>

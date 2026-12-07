@@ -11,6 +11,9 @@ core/pkg/
 # The backend's runtime document folder (`just backend`) — user .svg files, not source.
 /docs/
 
+# The dev backend's files (NIB_FILES defaults to files/ beside backend/nib.db).
+backend/files/
+
 # The backend's SQLite database (Phase C) — runtime data, not source.
 nib.db
 nib.db-shm

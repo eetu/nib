@@ -1,0 +1,15 @@
+node_modules
+*.tgz
+
+# Build output, and what CI places before packing: the editor (scripts/app.mjs), each
+# platform's binary, and copies of the repo's LICENSE.
+/dist
+/app
+/platforms/*/bin
+/LICENSE
+/platforms/*/LICENSE
+
+# Yarn (berry) — keep the vendored release, drop caches
+.yarn/*
+!.yarn/releases
+.pnp.*

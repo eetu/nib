@@ -1,6 +1,7 @@
 //! The per-user channel, `GET /ws/me`: every connected-mode browser tab holds one, so something
-//! that isn't one of a project's own sockets — an MCP call — can reach the human's screen. It
-//! carries `show`, which switches the tab to a project: "open the logo we just made in nib".
+//! that isn't one of a file's own sockets — an MCP call — can reach the human's screen. It
+//! carries `show`, which switches the tab to a file ("open the logo we just made in nib"), and
+//! `files`, which tells it the listing changed.
 //!
 //! A `show` nobody receives is kept for a few minutes and handed to the next tab that connects,
 //! because the natural order is to ask first and open nib second.
@@ -29,8 +30,10 @@ const PENDING_FOR: Duration = Duration::from_secs(10 * 60);
 #[derive(Clone, Debug, PartialEq, Serialize)]
 #[serde(tag = "type", rename_all = "lowercase")]
 pub enum TabMsg {
-    /// Open project `id` in the tab.
-    Show { id: i64, name: String },
+    /// Open the file at `path` in the tab.
+    Show { path: String, name: String },
+    /// Files appeared, moved or went away: refresh the listing.
+    Files,
 }
 
 #[derive(Default)]
@@ -55,6 +58,14 @@ impl Tabs {
             .unwrap_or(0);
         tabs.pending = (delivered == 0).then(|| (msg, Instant::now()));
         delivered
+    }
+
+    /// Send `msg` to whichever tabs are open now, keeping nothing for later — for news only worth
+    /// having while it is current.
+    pub fn notify(&self, user_id: i64, msg: TabMsg) {
+        if let Some(tx) = lock(&self.0).get(&user_id).and_then(|t| t.tx.as_ref()) {
+            let _ = tx.send(msg);
+        }
     }
 
     /// A receiver for a newly connected tab, plus anything still waiting for one.
@@ -128,7 +139,7 @@ mod tests {
 
     fn show(id: i64) -> TabMsg {
         TabMsg::Show {
-            id,
+            path: format!("p{id}.svg"),
             name: format!("p{id}"),
         }
     }

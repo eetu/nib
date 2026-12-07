@@ -39,6 +39,11 @@ pub struct Config {
     pub db_url: String,
     pub dist: PathBuf,
     pub port: u16,
+    /// Where documents live: each user's folder of files under `users/`. `NIB_FILES`, else
+    /// `files/` beside the database, which puts it inside whatever volume holds the database.
+    pub files_root: PathBuf,
+    /// `nib serve <dir>`: one folder, one implicit user, loopback only (see `local.rs`).
+    pub local: bool,
     /// Local-dev bypass: synthesize an identity instead of requiring a login. Never set in prod.
     pub dev_auth: bool,
     /// Token seeded for the dev user under `dev_auth` — lets `just dev` + a local MCP client work
@@ -56,14 +61,17 @@ fn env_nonempty(key: &str) -> Option<String> {
 impl Config {
     pub fn from_env() -> Result<Self, String> {
         let dev_auth = env_nonempty("NIB_DEV_AUTH").is_some_and(|v| v != "0");
+        let db_url = env_nonempty("NIB_DB").unwrap_or_else(|| "sqlite:nib.db".to_string());
         Ok(Self {
-            db_url: env_nonempty("NIB_DB").unwrap_or_else(|| "sqlite:nib.db".to_string()),
-            dist: PathBuf::from(
-                env_nonempty("NIB_DIST").unwrap_or_else(|| "../frontend/dist".to_string()),
-            ),
+            files_root: env_nonempty("NIB_FILES")
+                .map(PathBuf::from)
+                .unwrap_or_else(|| beside_db(&db_url).join("files")),
+            db_url,
+            dist: default_dist(),
             port: env_nonempty("NIB_PORT")
                 .and_then(|p| p.parse().ok())
                 .unwrap_or(4321),
+            local: false,
             dev_auth,
             dev_token: env_nonempty("NIB_DEV_TOKEN")
                 .unwrap_or_else(|| crate::db::DEV_TOKEN_DEFAULT.to_string()),
@@ -71,6 +79,38 @@ impl Config {
             oidc: OidcSettings::from_env(),
         })
     }
+
+    /// `nib serve`: the folder is the workspace and the only user is whoever reaches the port.
+    pub fn local(root: PathBuf, port: u16, dist: Option<PathBuf>) -> Self {
+        Self {
+            db_url: "sqlite::memory:".to_string(),
+            dist: dist.unwrap_or_else(default_dist),
+            port,
+            files_root: root,
+            local: true,
+            dev_auth: false,
+            dev_token: String::new(),
+            session_key: random_hex(64),
+            oidc: None,
+        }
+    }
+}
+
+fn default_dist() -> PathBuf {
+    PathBuf::from(env_nonempty("NIB_DIST").unwrap_or_else(|| "../frontend/dist".to_string()))
+}
+
+/// The directory holding the SQLite file a `sqlite:` URL names.
+fn beside_db(url: &str) -> PathBuf {
+    let path = url
+        .strip_prefix("sqlite:")
+        .unwrap_or(url)
+        .trim_start_matches("//");
+    let path = path.split('?').next().unwrap_or_default();
+    PathBuf::from(path)
+        .parent()
+        .map(PathBuf::from)
+        .unwrap_or_default()
 }
 
 /// Fail closed in production, random-ephemeral under dev auth.

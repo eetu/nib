@@ -1,8 +1,8 @@
-//! The MCP tool surface (Phase C) — nib's editing engine exposed to an LLM over MCP, nested at
-//! `/mcp` on the axum server. Token-authed + project-scoped: each call resolves the user from its
-//! bearer token and acts on the connection's active project, whose authoritative `Editor` lives in
-//! the shared session registry. Edits funnel through `session::apply_ops`, so they persist to
-//! SQLite and broadcast to the browser live. The tools are a thin layer over the same `nib-core`
+//! The MCP tool surface — nib's editing engine exposed to an LLM over MCP, nested at `/mcp` on the
+//! axum server. Each call resolves the user (from its bearer token; implicitly on a local nib) and
+//! acts on the connection's active file, whose authoritative `Editor` lives in the shared session
+//! registry. Edits funnel through `session::apply_ops`, so they're written to the file and
+//! broadcast to the browser live. The tools are a thin layer over the same `nib-core`
 //! op vocabulary the browser editor runs on: the ops ARE the surface.
 //!
 //! The surface is shaped to *coach* the model (mirroring the sibling `../maquette` tool): a
@@ -23,18 +23,18 @@ use rmcp::{ErrorData, RoleServer, ServerHandler, schemars, tool, tool_handler, t
 use serde::Deserialize;
 use serde_json::json;
 use sqlx::SqlitePool;
+use std::sync::Mutex;
 
 use nib_core::model::path::parse_path_d;
 use nib_core::model::tree::RenderNode;
 use nib_core::model::types::{Subpath, SvgDocument};
 
-use crate::db::{self, User};
-use crate::session::{self, ProjectSession, Sessions};
+use crate::config::Config;
+use crate::db::User;
+use crate::session::{self, FileSession, ReplaceError, Sessions};
+use crate::store::{self, Files, StoreError, Workspace};
 use crate::tabs::{TabMsg, Tabs};
 use crate::{AppState, auth};
-
-const BLANK_SVG: &str =
-    "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 100 100\">\n</svg>";
 
 /// Most ops one `apply_ops` call may carry. A batch holds the project's lock for its whole run,
 /// so this is the bound that keeps one confused caller from stalling a co-editing session.
@@ -46,15 +46,17 @@ const INSTRUCTIONS: &str = "nib is a direct-manipulation SVG editor. You co-edit
 with a human in the browser — every change you make persists and syncs to their canvas instantly. \
 Authenticate with your bearer token (your nib user token).\n\n\
 WORKFLOW (follow this to work well and keep token cost low):\n\
-1. list_projects, then open_project (or create_project) to make one active. Coordinates are in the \
-document's viewBox units. Z-order = list order: the LAST path draws on top, so build back-to-front \
-(background first, details last).\n\
-1a. TOUCHING UP A FILE: when the human asks to open an SVG file in nib ('open the logo we just \
-made in nib'), read it and call import_svg with its markup and absolute path; it lands on their \
-screen. When they say they're done, get_svg and write it back to that path (list_projects shows \
-each project's `origin`). `show` puts any project on their screen. Artwork drawn for a dark \
-background (a dark-theme logo, light strokes) takes backdrop: 'dark' on import_svg or show, so you both \
-judge it on what it sits on: their canvas switches, and render_document composites on it.\n\
+1. list_files, then open_file (or create_file) to make one active. Files are SVGs in a folder — a \
+local nib edits the folder it was started on, the deployed nib keeps each user's own — named by \
+paths relative to it ('logos/mark.svg'). Every edit is saved to the file as you make it. \
+Coordinates are in the document's viewBox units. Z-order = list order: the LAST path draws on top, \
+so build back-to-front (background first, details last).\n\
+1a. SHOWING WORK: `show` puts a file on the human's screen (their nib tab switches to it). SVG from \
+elsewhere comes in with write_file. When a local nib's folder is also on your disk, change an open \
+file through these tools rather than writing it directly: a direct write reloads the human's \
+canvas and drops what only nib keeps (live booleans, locks). Artwork drawn for a dark background (a \
+dark-theme logo, light strokes) takes backdrop: 'dark' on show, so you both judge it on what it \
+sits on: their canvas switches, and render_document composites on it.\n\
 2. get_document is a CHEAP TEXT outline of the structure — one line per path (#index, name, bounds, \
 fill/stroke). No image. Use it to plan, to measure, and to resync #indices. Prefer it over rendering \
 for anything that isn't 'I need to see what it looks like'.\n\
@@ -108,14 +110,14 @@ context never carries images across iterations.";
 pub struct NibMcp {
     pool: SqlitePool,
     sessions: Sessions,
-    /// The human's browser tabs, which `show` switches to a project.
+    files: Arc<Files>,
+    /// The human's browser tabs, which `show` switches to a file.
     tabs: Tabs,
-    /// The project this connection is editing (set by `open_project`/`create_project`).
-    active: Arc<std::sync::Mutex<Option<i64>>>,
+    /// The file this connection is editing (set by `open_file`/`create_file`/`write_file`/`show`).
+    active: Arc<Mutex<Option<String>>>,
     /// Monotonic suffix for generated element ids.
     next_id: Arc<AtomicU64>,
-    /// Whether the dev-auth bypass is on (a local MCP client with no token under `just dev`).
-    dev_auth: bool,
+    cfg: Arc<Config>,
     tool_router: ToolRouter<NibMcp>,
 }
 
@@ -124,10 +126,11 @@ impl NibMcp {
         NibMcp {
             pool: state.pool.clone(),
             sessions: state.sessions.clone(),
+            files: state.files.clone(),
             tabs: state.tabs.clone(),
-            active: Arc::new(std::sync::Mutex::new(None)),
+            active: Arc::new(Mutex::new(None)),
             next_id: Arc::new(AtomicU64::new(1)),
-            dev_auth: state.cfg.dev_auth,
+            cfg: state.cfg.clone(),
             tool_router: Self::tool_router(),
         }
     }
@@ -142,7 +145,7 @@ impl NibMcp {
             .extensions
             .get::<Parts>()
             .ok_or_else(|| bad("no request context"))?;
-        auth::mcp_user(&self.pool, self.dev_auth, parts)
+        auth::mcp_user(&self.pool, &self.cfg, parts)
             .await
             .ok_or_else(|| {
                 ErrorData::invalid_request(
@@ -152,38 +155,46 @@ impl NibMcp {
             })
     }
 
-    /// The active project's session (the one `open_project`/`create_project` selected).
-    ///
-    /// `session::open` re-checks ownership against `user` on every call, so an `active` id set
-    /// while holding one token can't be reused to reach that project with another.
-    async fn active_session(
+    /// The caller and their folder of files.
+    async fn workspace(
         &self,
-        user: &User,
-    ) -> Result<Arc<std::sync::Mutex<ProjectSession>>, ErrorData> {
-        let id = session::lock(&self.active)
-            .ok_or_else(|| bad("no project open — call open_project or create_project first"))?;
-        session::open(&self.pool, &self.sessions, user.id, id)
-            .await
-            .map_err(bad)
+        ctx: &RequestContext<RoleServer>,
+    ) -> Result<(User, Arc<Workspace>), ErrorData> {
+        let user = self.user(ctx).await?;
+        let ws = self.files.for_user(&user).map_err(|e| bad(e.to_string()))?;
+        Ok((user, ws))
     }
 
-    /// Apply a `backdrop` argument to project `id` through its session, so it persists and reaches
-    /// any open canvas as an op. Done before `show_in_browser`, so the tab opens on it.
-    async fn set_backdrop(&self, user: &User, id: i64, spec: &str) -> Result<(), ErrorData> {
-        let color = parse_backdrop(spec)?;
-        let sess = session::open(&self.pool, &self.sessions, user.id, id)
+    /// The active file's session. The path is resolved against the caller's own folder on every
+    /// call, so an active path set while holding one token can't reach another user's file.
+    async fn active_session(&self, user: &User) -> Result<Arc<Mutex<FileSession>>, ErrorData> {
+        let rel = session::lock(&self.active)
+            .clone()
+            .ok_or_else(|| bad("no file open — call open_file or create_file first"))?;
+        let ws = self.files.for_user(user).map_err(|e| bad(e.to_string()))?;
+        session::open(&self.sessions, &ws, &rel)
             .await
-            .map_err(bad)?;
+            .map_err(|e| bad(format!("{e} — call list_files")))
+    }
+
+    fn set_active(&self, rel: &str) {
+        *session::lock(&self.active) = Some(rel.to_string());
+    }
+
+    /// Apply a `backdrop` argument through the file's session, so it's saved and reaches any open
+    /// canvas as an op. Done before `show_in_browser`, so the tab opens on it.
+    fn set_backdrop(&self, sess: &Arc<Mutex<FileSession>>, spec: &str) -> Result<(), ErrorData> {
+        let color = parse_backdrop(spec)?;
         let op = json!({ "type": "setBackdrop", "color": color });
-        session::apply_ops(&sess, &self.pool, vec![op], "mcp").map_err(bad)?;
+        session::apply_ops(sess, vec![op], "mcp").map_err(bad)?;
         Ok(())
     }
 
-    /// Switch the human's browser to project `id`, and say what happened in words an ack can carry.
-    fn show_in_browser(&self, user: &User, id: i64, name: &str) -> String {
+    /// Switch the human's browser to `rel`, and say what happened in words an ack can carry.
+    fn show_in_browser(&self, user: &User, rel: &str) -> String {
         let msg = TabMsg::Show {
-            id,
-            name: name.to_string(),
+            path: rel.to_string(),
+            name: store::display_name(rel),
         };
         match self.tabs.send(user.id, msg) {
             0 => {
@@ -225,6 +236,46 @@ fn bad(msg: impl Into<String>) -> ErrorData {
     ErrorData::invalid_params(msg.into(), None)
 }
 
+/// A name the caller actually gave, trimmed.
+fn chosen_name(name: Option<&str>) -> Option<String> {
+    name.map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
+}
+
+/// Add one path, and when the caller named it, make the name its SVG `id`. Export writes a drawn
+/// path's id only once it's been chosen rather than generated (`renamed`), and with files as the
+/// record a name that never reaches the SVG is lost the first time the file is edited elsewhere.
+/// One batch, built under the lock, so the rename can't land on a path a peer added in between.
+fn add_named(
+    sess: &Arc<Mutex<FileSession>>,
+    op: serde_json::Value,
+    name: Option<String>,
+) -> Result<(), ErrorData> {
+    session::apply_ops_with(sess, "mcp", |ed| {
+        let next = ed.doc().map_or(0, |d| d.paths.len());
+        let mut ops = vec![op];
+        if let Some(name) = name {
+            ops.push(json!({ "type": "renamePath", "path": next, "name": name }));
+        }
+        ops
+    })
+    .map_err(bad)?;
+    Ok(())
+}
+
+fn store_bad(e: StoreError) -> ErrorData {
+    bad(e.to_string())
+}
+
+fn replace_bad(e: ReplaceError) -> ErrorData {
+    match e {
+        ReplaceError::Stale(g) => bad(format!("the file moved on (generation {g})")),
+        ReplaceError::Markup(e) => bad(format!("not an SVG nib can open: {e}")),
+        ReplaceError::Store(e) => store_bad(e),
+    }
+}
+
 /// Compact number: 2 decimals, trailing zeros/point trimmed. Keeps the text outline small.
 fn r(n: f64) -> String {
     let s = format!("{n:.2}");
@@ -237,7 +288,7 @@ fn r(n: f64) -> String {
 }
 
 /// Count of live (non-deleted) paths.
-fn count_paths(s: &ProjectSession) -> usize {
+fn count_paths(s: &FileSession) -> usize {
     s.editor
         .doc()
         .map(|d| d.paths.iter().filter(|p| !p.deleted).count())
@@ -245,7 +296,7 @@ fn count_paths(s: &ProjectSession) -> usize {
 }
 
 /// The just-appended path's (#index, id) — `add_drawn` pushes to the tail = top of z-order.
-fn tail(s: &ProjectSession) -> (usize, String) {
+fn tail(s: &FileSession) -> (usize, String) {
     s.editor
         .doc()
         .map(|d| {
@@ -258,14 +309,14 @@ fn tail(s: &ProjectSession) -> (usize, String) {
 /// A cheap TEXT digest of the open document — viewBox + one line per live path (#index, name, rough
 /// bounds, fill/stroke, node count). What an LLM needs to plan edits, an order of magnitude cheaper
 /// than echoing verbose JSON. Names are echoed back so descriptive naming pays off on the next edit.
-fn outline(s: &ProjectSession) -> String {
+fn outline(s: &FileSession) -> String {
     let Some(doc) = s.editor.doc() else {
         return "no document open".to_string();
     };
     let vb = &doc.view_box;
     let mut lines = vec![format!(
-        "project {} · viewBox {} {} {} {} · {} paths (address by #index; z-order = list order, last on top)",
-        s.project_id,
+        "{} · viewBox {} {} {} {} · {} paths (address by #index; z-order = list order, last on top)",
+        s.loc.rel,
         r(vb.min_x),
         r(vb.min_y),
         r(vb.width),
@@ -780,7 +831,7 @@ fn node_uids_for_name(doc: &SvgDocument, name: &str) -> Vec<String> {
 /// place is never what "rotate the crab" means. Defaults to the selection's union-bounds centre.
 #[allow(clippy::too_many_arguments)]
 fn affine_ops(
-    sess: &Arc<std::sync::Mutex<ProjectSession>>,
+    sess: &Arc<Mutex<FileSession>>,
     index: Option<usize>,
     indices: Option<&[usize]>,
     name: Option<&str>,
@@ -897,67 +948,50 @@ fn render_png_region(
 }
 
 #[derive(Deserialize, schemars::JsonSchema)]
-pub struct CreateParams {
-    /// A name for the new project.
-    pub name: String,
+pub struct PathParams {
+    /// The file: a path relative to the folder, with forward slashes, as `list_files` gives it —
+    /// e.g. `logos/mark.svg`.
+    pub path: String,
 }
 
 #[derive(Deserialize, schemars::JsonSchema)]
-pub struct OpenParams {
-    /// The project id to open (from `list_projects`).
-    pub id: i64,
+pub struct CreateFileParams {
+    /// Where to create it, relative to the folder, ending in `.svg`. Missing folders are created.
+    pub path: String,
+    /// Starting SVG markup. A blank 100×100 canvas when omitted.
+    #[serde(default)]
+    pub svg: Option<String>,
 }
 
 #[derive(Deserialize, schemars::JsonSchema)]
-pub struct ImportParams {
-    /// The SVG markup, as read from the file.
+pub struct WriteFileParams {
+    /// The file, relative to the folder, ending in `.svg`.
+    pub path: String,
+    /// The SVG markup.
     pub svg: String,
-    /// The file it came from: an absolute path on your machine. nib records it (list_projects
-    /// shows it as `origin`) so this project can be found again and the touched-up drawing written
-    /// back to it. Omit only for SVG that isn't a file.
-    #[serde(default)]
-    pub path: Option<String>,
-    /// A name for the project. Defaults to the file's name without its extension.
-    #[serde(default)]
-    pub name: Option<String>,
-    /// When a project already holds this `path`, replace its document with `svg`. Without it the
-    /// import is refused: that project may hold the human's touch-ups that the file doesn't.
+    /// Required to overwrite a file that exists. The version it replaces is kept in .nib/trash.
     #[serde(default)]
     pub replace: Option<bool>,
-    /// What the artwork is meant to sit on: `dark` for a dark-theme logo (light strokes),
-    /// `light`, or a `#rrggbb` colour. Saved with the project; the human's canvas and
-    /// render_document both show it.
-    #[serde(default)]
-    pub backdrop: Option<String>,
 }
 
 #[derive(Deserialize, schemars::JsonSchema)]
 pub struct ShowParams {
-    /// The project to put on the human's screen. Defaults to the active project.
+    /// The file to put on the human's screen. Defaults to the active file.
     #[serde(default)]
-    pub id: Option<i64>,
-    /// Set what the artwork is seen against while showing it: `dark`, `light`, a `#rrggbb`
-    /// colour, or `none` for the human's own default. Saved with the project.
+    pub path: Option<String>,
+    /// Set what the artwork is seen against while showing it: `dark` for a dark-theme logo (light
+    /// strokes), `light`, a `#rrggbb` colour, or `none` for the transparency checker. Saved with
+    /// the file; the human's canvas and render_document both show it.
     #[serde(default)]
     pub backdrop: Option<String>,
 }
 
 #[derive(Deserialize, schemars::JsonSchema)]
-pub struct RenameProjectParams {
-    /// The project id to rename (from `list_projects`).
-    pub id: i64,
-    /// The new name.
-    pub name: String,
-}
-
-#[derive(Deserialize, schemars::JsonSchema)]
-pub struct DeleteProjectParams {
-    /// The project id to delete (from `list_projects`).
-    pub id: i64,
-    /// The project's CURRENT name, exactly as `list_projects` reports it. Required as a
-    /// confirmation: it makes an off-by-one id fail loudly instead of destroying the wrong
-    /// document.
-    pub name: String,
+pub struct RenameFileParams {
+    /// The file's current path.
+    pub from: String,
+    /// Its new path, relative to the folder, ending in `.svg`. Missing folders are created.
+    pub to: String,
 }
 
 #[derive(Deserialize, schemars::JsonSchema)]
@@ -1498,197 +1532,166 @@ pub struct FindParams {
 
 #[tool_router]
 impl NibMcp {
-    #[tool(description = "List your projects (id, name, updated_at).")]
-    async fn list_projects(&self, ctx: RequestContext<RoleServer>) -> Result<String, ErrorData> {
-        let user = self.user(&ctx).await?;
-        let projects = db::list_projects(&self.pool, user.id)
+    #[tool(
+        description = "List the SVG files in the folder you're editing (path, name, modified). The paths are what every other file tool takes."
+    )]
+    async fn list_files(&self, ctx: RequestContext<RoleServer>) -> Result<String, ErrorData> {
+        let (_, ws) = self.workspace(&ctx).await?;
+        let files = tokio::task::spawn_blocking(move || ws.list())
             .await
             .map_err(|e| bad(e.to_string()))?;
-        Ok(serde_json::to_string(&projects).unwrap_or_default())
+        Ok(serde_json::to_string(&files).unwrap_or_default())
     }
 
     #[tool(
-        description = "Create a new blank project and make it active. Returns its id. Then build back-to-front (background first), naming + grouping shapes as you go."
+        description = "Create a new SVG file (blank unless you pass `svg`) and make it active. Refused when the path exists. Then build back-to-front (background first), naming + grouping shapes as you go."
     )]
-    async fn create_project(
+    async fn create_file(
         &self,
-        Parameters(p): Parameters<CreateParams>,
+        Parameters(p): Parameters<CreateFileParams>,
         ctx: RequestContext<RoleServer>,
     ) -> Result<String, ErrorData> {
-        let user = self.user(&ctx).await?;
-        let id = db::create_project(&self.pool, user.id, &p.name, BLANK_SVG)
+        let (user, ws) = self.workspace(&ctx).await?;
+        let loc = session::create(&ws, p.path.trim(), p.svg.as_deref())
             .await
-            .map_err(|e| bad(e.to_string()))?;
-        *session::lock(&self.active) = Some(id);
-        Ok(json!({ "id": id, "name": p.name }).to_string())
-    }
-
-    #[tool(
-        description = "Open one of your projects and make it active. Returns the cheap text outline of its paths + viewBox."
-    )]
-    async fn open_project(
-        &self,
-        Parameters(p): Parameters<OpenParams>,
-        ctx: RequestContext<RoleServer>,
-    ) -> Result<String, ErrorData> {
-        let user = self.user(&ctx).await?;
-        let sess = session::open(&self.pool, &self.sessions, user.id, p.id)
-            .await
-            .map_err(bad)?;
-        *session::lock(&self.active) = Some(p.id);
-        Ok(outline(&session::lock(&sess)))
-    }
-
-    #[tool(
-        description = "Import an SVG file into a new project, make it active, and open it on the human's screen — what to call when they ask to open or touch up a file in nib (\"open the logo we just made in nib\"). Read the file yourself and pass its markup plus its absolute `path`; with two files (a light and a dark logo), import each, giving the dark one backdrop: 'dark'. When they're done, get_svg and write the result back to the path. Refused when a project already holds that path, since it may carry touch-ups the file doesn't: `show` that one instead, or pass replace: true to overwrite it with the file."
-    )]
-    async fn import_svg(
-        &self,
-        Parameters(p): Parameters<ImportParams>,
-        ctx: RequestContext<RoleServer>,
-    ) -> Result<String, ErrorData> {
-        let user = self.user(&ctx).await?;
-        nib_core::model::document::parse_svg(&p.svg)
-            .map_err(|e| bad(format!("not an SVG nib can open: {e}")))?;
-        let path = p.path.as_deref().map(str::trim).filter(|s| !s.is_empty());
-        let name = p
-            .name
-            .as_deref()
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .map(str::to_string)
-            .or_else(|| {
-                path.and_then(|f| std::path::Path::new(f).file_stem())
-                    .map(|s| s.to_string_lossy().into_owned())
-            })
-            .unwrap_or_else(|| "imported".to_string());
-        let existing = match path {
-            Some(f) => db::project_by_origin(&self.pool, user.id, f)
-                .await
-                .map_err(|e| bad(e.to_string()))?,
-            None => None,
-        };
-        let (id, name, verb) = match existing {
-            Some(prev) if p.replace != Some(true) => {
-                return Err(bad(format!(
-                    "project {} (\"{}\") already holds {}, last changed in nib {}. It may have \
-                     touch-ups the file doesn't: `show` it to open it as it is (and get_svg to write \
-                     those back), or call again with replace: true to overwrite it with this file.",
-                    prev.id,
-                    prev.name,
-                    path.unwrap_or_default(),
-                    prev.updated_at
-                )));
-            }
-            Some(prev) => {
-                session::import_document(&self.pool, &self.sessions, prev.id, &p.svg, None)
-                    .await
-                    .map_err(|e| match e {
-                        session::ImportError::Markup(e) => bad(e),
-                        session::ImportError::Db(e) => bad(e.to_string()),
-                    })?;
-                (prev.id, prev.name, "replaced")
-            }
-            None => {
-                let id = db::create_imported_project(&self.pool, user.id, &name, &p.svg, path)
-                    .await
-                    .map_err(|e| bad(e.to_string()))?;
-                (id, name, "imported")
-            }
-        };
-        *session::lock(&self.active) = Some(id);
-        if let Some(b) = p.backdrop.as_deref() {
-            self.set_backdrop(&user, id, b).await?;
-        }
-        let shown = self.show_in_browser(&user, id, &name);
+            .map_err(replace_bad)?;
+        self.tabs.notify(user.id, TabMsg::Files);
+        self.set_active(&loc.rel);
         Ok(format!(
-            "{verb} \"{name}\" as project {id} (now active); {shown}. call get_document for its outline"
+            "created {} in {} (now active)",
+            loc.rel,
+            self.files.describe(&ws)
         ))
     }
 
     #[tool(
-        description = "Put a project on the human's screen: their nib browser tab switches to it, and it becomes your active project. Use it when they ask to see a drawing, or to bring back one you imported earlier (list_projects shows each project's `origin` file). Defaults to the active project."
+        description = "Open a file and make it active. Returns the cheap text outline of its paths + viewBox."
+    )]
+    async fn open_file(
+        &self,
+        Parameters(p): Parameters<PathParams>,
+        ctx: RequestContext<RoleServer>,
+    ) -> Result<String, ErrorData> {
+        let (_, ws) = self.workspace(&ctx).await?;
+        let sess = session::open(&self.sessions, &ws, p.path.trim())
+            .await
+            .map_err(store_bad)?;
+        let s = session::lock(&sess);
+        self.set_active(&s.loc.rel);
+        Ok(match s.notice() {
+            Some(n) => format!("{}\nnote: {n}", outline(&s)),
+            None => outline(&s),
+        })
+    }
+
+    #[tool(
+        description = "Write SVG markup to a file — to bring in a drawing from elsewhere, or start from markup you wrote — and make it active. Creates the file; with replace: true it overwrites one that exists (an open canvas reloads, and the replaced version is kept in .nib/trash). To change a drawing that's already here use the editing tools instead: they keep its node identity and its undo history."
+    )]
+    async fn write_file(
+        &self,
+        Parameters(p): Parameters<WriteFileParams>,
+        ctx: RequestContext<RoleServer>,
+    ) -> Result<String, ErrorData> {
+        let (user, ws) = self.workspace(&ctx).await?;
+        let rel = p.path.trim();
+        let verb = match ws.locate(rel) {
+            Ok(_) if p.replace != Some(true) => {
+                return Err(bad(format!(
+                    "{rel} exists. Pass replace: true to overwrite it (the current version is kept \
+                     in .nib/trash), or pick another path."
+                )));
+            }
+            Ok(_) => {
+                session::replace(&self.sessions, &ws, rel, &p.svg, None)
+                    .await
+                    .map_err(replace_bad)?;
+                "replaced"
+            }
+            Err(StoreError::NotFound(_)) => {
+                session::create(&ws, rel, Some(&p.svg))
+                    .await
+                    .map_err(replace_bad)?;
+                self.tabs.notify(user.id, TabMsg::Files);
+                "wrote"
+            }
+            Err(e) => return Err(store_bad(e)),
+        };
+        self.set_active(rel);
+        Ok(format!(
+            "{verb} {rel} in {} (now active); call get_document for its outline",
+            self.files.describe(&ws)
+        ))
+    }
+
+    #[tool(
+        description = "Put a file on the human's screen: their nib tab switches to it, and it becomes your active file. Use it when they ask to see a drawing. Defaults to the active file."
     )]
     async fn show(
         &self,
         Parameters(p): Parameters<ShowParams>,
         ctx: RequestContext<RoleServer>,
     ) -> Result<String, ErrorData> {
-        let user = self.user(&ctx).await?;
-        let id = match p.id {
-            Some(id) => id,
+        let (user, ws) = self.workspace(&ctx).await?;
+        let rel = match p.path {
+            Some(path) => path.trim().to_string(),
             None => session::lock(&self.active)
-                .ok_or_else(|| bad("no project open — pass an id from list_projects"))?,
+                .clone()
+                .ok_or_else(|| bad("no file open — pass a path from list_files"))?,
         };
-        let project = db::get_project(&self.pool, user.id, id)
+        let sess = session::open(&self.sessions, &ws, &rel)
             .await
-            .map_err(|e| bad(e.to_string()))?
-            .ok_or_else(|| bad(format!("no such project: {id}")))?;
-        *session::lock(&self.active) = Some(id);
+            .map_err(store_bad)?;
+        self.set_active(&rel);
         if let Some(b) = p.backdrop.as_deref() {
-            self.set_backdrop(&user, id, b).await?;
+            self.set_backdrop(&sess, b)?;
         }
-        let shown = self.show_in_browser(&user, id, &project.name);
-        Ok(format!(
-            "\"{}\" (project {id}) is active; {shown}",
-            project.name
-        ))
+        let shown = self.show_in_browser(&user, &rel);
+        Ok(format!("{rel} is active; {shown}"))
     }
 
     #[tool(
-        description = "Rename one of your projects. This renames the PROJECT, not a shape inside it — use `rename` for a shape."
+        description = "Rename or move a file, together with what nib keeps beside it. An open canvas follows. This renames the FILE, not a shape inside it — use `rename` for a shape."
     )]
-    async fn rename_project(
+    async fn rename_file(
         &self,
-        Parameters(p): Parameters<RenameProjectParams>,
+        Parameters(p): Parameters<RenameFileParams>,
         ctx: RequestContext<RoleServer>,
     ) -> Result<String, ErrorData> {
-        let user = self.user(&ctx).await?;
-        let name = p.name.trim();
-        if name.is_empty() {
-            return Err(bad("name must not be empty"));
-        }
-        match db::rename_project(&self.pool, user.id, p.id, name).await {
-            Ok(true) => Ok(format!("renamed project {} to \"{name}\"", p.id)),
-            Ok(false) => Err(bad(format!("no such project: {}", p.id))),
-            Err(e) => Err(bad(e.to_string())),
-        }
-    }
-
-    #[tool(
-        description = "PERMANENTLY delete one of your projects and its artwork. There is no undo and no trash. Only call this when the human has asked for this specific project to be deleted — never to tidy up, and never on your own initiative. You must pass the project's current `name` alongside its `id`; they have to match, so call list_projects first and don't guess."
-    )]
-    async fn delete_project(
-        &self,
-        Parameters(p): Parameters<DeleteProjectParams>,
-        ctx: RequestContext<RoleServer>,
-    ) -> Result<String, ErrorData> {
-        let user = self.user(&ctx).await?;
-        // Confirm against the stored name before destroying anything: a hallucinated or stale id
-        // that happens to exist would otherwise delete somebody's drawing silently.
-        let project = db::get_project(&self.pool, user.id, p.id)
+        let (user, ws) = self.workspace(&ctx).await?;
+        let from = p.from.trim();
+        let dst = session::rename(&self.sessions, &ws, from, p.to.trim())
             .await
-            .map_err(|e| bad(e.to_string()))?
-            .ok_or_else(|| bad(format!("no such project: {}", p.id)))?;
-        if project.name != p.name {
-            return Err(bad(format!(
-                "name mismatch — project {} is called \"{}\", not \"{}\". Nothing deleted; call list_projects and retry with the exact name.",
-                p.id, project.name, p.name
-            )));
-        }
-        if !db::delete_project(&self.pool, user.id, p.id)
-            .await
-            .map_err(|e| bad(e.to_string()))?
-        {
-            return Err(bad(format!("no such project: {}", p.id)));
-        }
-        session::close(&self.sessions, p.id);
-        // Don't leave the connection pointed at a project that no longer exists.
+            .map_err(store_bad)?;
+        self.tabs.notify(user.id, TabMsg::Files);
         let mut active = session::lock(&self.active);
-        if *active == Some(p.id) {
+        if active.as_deref() == Some(from) {
+            *active = Some(dst.rel.clone());
+        }
+        Ok(format!("moved {from} to {}", dst.rel))
+    }
+
+    #[tool(
+        description = "Delete a file. It moves to .nib/trash in the folder, where it's kept 30 days and can be recovered by hand. Only call this when the human has asked for this specific file to be deleted — never to tidy up, and never on your own initiative."
+    )]
+    async fn delete_file(
+        &self,
+        Parameters(p): Parameters<PathParams>,
+        ctx: RequestContext<RoleServer>,
+    ) -> Result<String, ErrorData> {
+        let (user, ws) = self.workspace(&ctx).await?;
+        let rel = p.path.trim();
+        session::delete(&self.sessions, &ws, rel)
+            .await
+            .map_err(store_bad)?;
+        self.tabs.notify(user.id, TabMsg::Files);
+        let mut active = session::lock(&self.active);
+        if active.as_deref() == Some(rel) {
             *active = None;
         }
-        Ok(format!("deleted project {} (\"{}\")", p.id, project.name))
+        Ok(format!(
+            "deleted {rel} (moved to .nib/trash in {})",
+            self.files.describe(&ws)
+        ))
     }
 
     #[tool(
@@ -1801,7 +1804,7 @@ impl NibMcp {
     ) -> Result<String, ErrorData> {
         let user = self.user(&ctx).await?;
         let sess = self.active_session(&user).await?;
-        let n = session::apply_ops(&sess, &self.pool, vec![p.op.clone()], "mcp").map_err(bad)?;
+        let n = session::apply_ops(&sess, vec![p.op.clone()], "mcp").map_err(bad)?;
         if n == 0 {
             return Err(bad("the op did not apply (missing target / no-op)"));
         }
@@ -1848,15 +1851,10 @@ impl NibMcp {
         if let Some(s) = &p.stroke {
             attrs.insert("stroke".into(), json!(s));
         }
-        let id = p
-            .name
-            .as_ref()
-            .map(|s| s.trim())
-            .filter(|s| !s.is_empty())
-            .map(str::to_string)
-            .unwrap_or_else(|| self.gen_id(&p.shape));
+        let name = chosen_name(p.name.as_deref());
+        let id = name.clone().unwrap_or_else(|| self.gen_id(&p.shape));
         let op = json!({ "type": "addShape", "id": id, "spec": spec, "attributes": attrs });
-        session::apply_ops(&sess, &self.pool, vec![op], "mcp").map_err(bad)?;
+        add_named(&sess, op, name)?;
         let s = session::lock(&sess);
         let (idx, rid) = tail(&s);
         Ok(format!(
@@ -1894,15 +1892,10 @@ impl NibMcp {
         if let Some(w) = p.stroke_width {
             attrs.insert("stroke-width".into(), json!(w.to_string()));
         }
-        let id = p
-            .name
-            .as_ref()
-            .map(|s| s.trim())
-            .filter(|s| !s.is_empty())
-            .map(str::to_string)
-            .unwrap_or_else(|| self.gen_id("path"));
+        let name = chosen_name(p.name.as_deref());
+        let id = name.clone().unwrap_or_else(|| self.gen_id("path"));
         let op = json!({ "type": "addPath", "id": id, "subpaths": subpaths, "attributes": attrs });
-        session::apply_ops(&sess, &self.pool, vec![op], "mcp").map_err(bad)?;
+        add_named(&sess, op, name)?;
         let s = session::lock(&sess);
         let (idx, rid) = tail(&s);
         let nodes: usize = subpaths.iter().map(|sp| sp.nodes.len()).sum();
@@ -1959,7 +1952,7 @@ impl NibMcp {
                 .collect();
             (ops, sx, sy, targets)
         };
-        let applied = session::apply_ops(&sess, &self.pool, ops, "mcp").map_err(bad)?;
+        let applied = session::apply_ops(&sess, ops, "mcp").map_err(bad)?;
         if applied == 0 {
             return Err(bad("scale did not apply"));
         }
@@ -2010,7 +2003,7 @@ impl NibMcp {
             p.cx,
             p.cy,
         )?;
-        let applied = session::apply_ops(&sess, &self.pool, ops, "mcp").map_err(bad)?;
+        let applied = session::apply_ops(&sess, ops, "mcp").map_err(bad)?;
         if applied == 0 {
             return Err(bad("skew did not apply"));
         }
@@ -2050,7 +2043,7 @@ impl NibMcp {
             p.cx,
             p.cy,
         )?;
-        let applied = session::apply_ops(&sess, &self.pool, ops, "mcp").map_err(bad)?;
+        let applied = session::apply_ops(&sess, ops, "mcp").map_err(bad)?;
         if applied == 0 {
             return Err(bad("transform did not apply"));
         }
@@ -2112,7 +2105,7 @@ impl NibMcp {
                 }
             }
         };
-        let applied = session::apply_ops(&sess, &self.pool, ops, "mcp").map_err(bad)?;
+        let applied = session::apply_ops(&sess, ops, "mcp").map_err(bad)?;
         if applied == 0 {
             return Err(bad("delete did not apply"));
         }
@@ -2167,7 +2160,7 @@ impl NibMcp {
                 .collect();
             (ops, dx, dy, targets)
         };
-        let applied = session::apply_ops(&sess, &self.pool, ops, "mcp").map_err(bad)?;
+        let applied = session::apply_ops(&sess, ops, "mcp").map_err(bad)?;
         if applied == 0 {
             return Err(bad("move did not apply"));
         }
@@ -2223,7 +2216,7 @@ impl NibMcp {
             }
             (ops, targets.len(), first)
         };
-        let applied = session::apply_ops(&sess, &self.pool, ops, "mcp").map_err(bad)?;
+        let applied = session::apply_ops(&sess, ops, "mcp").map_err(bad)?;
         if applied == 0 {
             return Err(bad("nothing was mirrored"));
         }
@@ -2285,8 +2278,7 @@ impl NibMcp {
     ) -> Result<String, ErrorData> {
         let user = self.user(&ctx).await?;
         let sess = self.active_session(&user).await?;
-        let n =
-            session::step_history(&sess, &self.pool, p.steps.unwrap_or(1), true).map_err(bad)?;
+        let n = session::step_history(&sess, p.steps.unwrap_or(1), true, "mcp").map_err(bad)?;
         if n == 0 {
             return Err(bad("nothing to undo"));
         }
@@ -2305,8 +2297,7 @@ impl NibMcp {
     ) -> Result<String, ErrorData> {
         let user = self.user(&ctx).await?;
         let sess = self.active_session(&user).await?;
-        let n =
-            session::step_history(&sess, &self.pool, p.steps.unwrap_or(1), false).map_err(bad)?;
+        let n = session::step_history(&sess, p.steps.unwrap_or(1), false, "mcp").map_err(bad)?;
         if n == 0 {
             return Err(bad("nothing to redo"));
         }
@@ -2340,7 +2331,7 @@ impl NibMcp {
             )));
         }
         let asked = p.ops.len();
-        let applied = session::apply_ops(&sess, &self.pool, p.ops, "mcp").map_err(bad)?;
+        let applied = session::apply_ops(&sess, p.ops, "mcp").map_err(bad)?;
         if applied == 0 {
             return Err(bad("none of the ops applied (missing targets / no-ops)"));
         }
@@ -2412,7 +2403,7 @@ impl NibMcp {
             ops
         };
         let made = ops.len();
-        let n = session::apply_ops(&sess, &self.pool, ops, "mcp").map_err(bad)?;
+        let n = session::apply_ops(&sess, ops, "mcp").map_err(bad)?;
         if n == 0 {
             return Err(bad("nothing was copied"));
         }
@@ -2486,7 +2477,7 @@ impl NibMcp {
                 json!({ "type": "setStyle", "path": i, "key": key, "value": format!("url(#{id})") }),
             );
         }
-        let n = session::apply_ops(&sess, &self.pool, ops, "mcp").map_err(bad)?;
+        let n = session::apply_ops(&sess, ops, "mcp").map_err(bad)?;
         if n == 0 {
             return Err(bad("the gradient did not apply"));
         }
@@ -2516,7 +2507,7 @@ impl NibMcp {
             json!(p.fill.clone().unwrap_or_else(|| "#000000".to_string())),
         );
         let op = json!({ "type": "addText", "x": p.x, "y": p.y, "text": p.text, "attributes": attributes });
-        let n = session::apply_ops(&sess, &self.pool, vec![op], "mcp").map_err(bad)?;
+        let n = session::apply_ops(&sess, vec![op], "mcp").map_err(bad)?;
         if n == 0 {
             return Err(bad("add_text did not apply (no active document?)"));
         }
@@ -2573,7 +2564,7 @@ impl NibMcp {
             (ops, labels, overridden)
         };
 
-        let n = session::apply_ops(&sess, &self.pool, ops, "mcp").map_err(bad)?;
+        let n = session::apply_ops(&sess, ops, "mcp").map_err(bad)?;
         if n == 0 {
             return Err(bad("outline_text did not apply (no active document?)"));
         }
@@ -2636,7 +2627,7 @@ impl NibMcp {
                 )
             })
             .collect();
-        let n = session::apply_ops(&sess, &self.pool, ops, "mcp").map_err(bad)?;
+        let n = session::apply_ops(&sess, ops, "mcp").map_err(bad)?;
         if n == 0 {
             return Err(bad("no style applied (bad #index?)"));
         }
@@ -2657,7 +2648,7 @@ impl NibMcp {
             return Err(bad("boolean_op needs at least 2 path indices"));
         }
         let op = json!({ "type": "booleanOp", "op": p.op, "paths": p.indices, "id": self.gen_id(&p.op) });
-        let n = session::apply_ops(&sess, &self.pool, vec![op], "mcp").map_err(bad)?;
+        let n = session::apply_ops(&sess, vec![op], "mcp").map_err(bad)?;
         if n == 0 {
             return Err(bad(
                 "boolean op did not apply (check the op name + indices)",
@@ -2705,7 +2696,7 @@ impl NibMcp {
         }
         let k = uids.len();
         let op = json!({ "type": "groupNodes", "uids": uids, "uid": fresh_uid(), "name": p.name });
-        let n = session::apply_ops(&sess, &self.pool, vec![op], "mcp").map_err(bad)?;
+        let n = session::apply_ops(&sess, vec![op], "mcp").map_err(bad)?;
         if n == 0 {
             return Err(bad(
                 "group did not apply — the paths must share one parent (top-level paths do)",
@@ -2751,7 +2742,7 @@ impl NibMcp {
         }
         let k = uids.len();
         let op = json!({ "type": "groupNodes", "uids": uids, "uid": fresh_uid(), "name": p.name });
-        let n = session::apply_ops(&sess, &self.pool, vec![op], "mcp").map_err(bad)?;
+        let n = session::apply_ops(&sess, vec![op], "mcp").map_err(bad)?;
         if n == 0 {
             return Err(bad(
                 "group_named did not apply — the named items must share one parent",
@@ -2796,7 +2787,7 @@ impl NibMcp {
             return Err(bad("create_component needs at least 1 path index"));
         }
         let op = json!({ "type": "createComponent", "members": uids, "name": p.name });
-        let n = session::apply_ops(&sess, &self.pool, vec![op], "mcp").map_err(bad)?;
+        let n = session::apply_ops(&sess, vec![op], "mcp").map_err(bad)?;
         if n == 0 {
             return Err(bad(
                 "create_component did not apply — the paths must share one parent, and the name must be unique",
@@ -2827,7 +2818,7 @@ impl NibMcp {
             attributes.insert("y".into(), json!(y.to_string()));
         }
         let op = json!({ "type": "stampInstance", "href": format!("#{}", p.component), "attributes": attributes });
-        let n = session::apply_ops(&sess, &self.pool, vec![op], "mcp").map_err(bad)?;
+        let n = session::apply_ops(&sess, vec![op], "mcp").map_err(bad)?;
         if n == 0 {
             return Err(bad("stamp did not apply (no active document?)"));
         }
@@ -2860,7 +2851,7 @@ impl NibMcp {
         let user = self.user(&ctx).await?;
         let sess = self.active_session(&user).await?;
         let op = json!({ "type": "renamePath", "path": p.index, "name": p.name });
-        let n = session::apply_ops(&sess, &self.pool, vec![op], "mcp").map_err(bad)?;
+        let n = session::apply_ops(&sess, vec![op], "mcp").map_err(bad)?;
         if n == 0 {
             return Err(bad("rename failed (bad #index or empty name)"));
         }
@@ -2913,7 +2904,7 @@ impl NibMcp {
                 json!({ "type": "rotatePath", "path": i, "degrees": p.degrees, "cx": cx, "cy": cy })
             })
             .collect();
-        let n = session::apply_ops(&sess, &self.pool, ops, "mcp").map_err(bad)?;
+        let n = session::apply_ops(&sess, ops, "mcp").map_err(bad)?;
         if n == 0 {
             return Err(bad(
                 "rotate did not apply (deleted path, or non-finite degrees)",
@@ -2963,7 +2954,7 @@ impl NibMcp {
                 })
                 .collect()
         };
-        let n = session::apply_ops(&sess, &self.pool, ops, "mcp").map_err(bad)?;
+        let n = session::apply_ops(&sess, ops, "mcp").map_err(bad)?;
         if n == 0 {
             return Err(bad("flip did not apply (deleted path?)"));
         }
@@ -3033,7 +3024,7 @@ impl NibMcp {
                 _ => return Err(bad("where must be front | back | forward | backward")),
             });
         }
-        let n = session::apply_ops(&sess, &self.pool, ops, "mcp").map_err(bad)?;
+        let n = session::apply_ops(&sess, ops, "mcp").map_err(bad)?;
         if n == 0 {
             return Err(bad("reorder was a no-op (already at that edge?)"));
         }
@@ -3062,7 +3053,7 @@ impl NibMcp {
             "opacity": p.opacity.unwrap_or(0.4),
             "id": doc_id("shadow"),
         });
-        let n = session::apply_ops(&sess, &self.pool, vec![op], "mcp").map_err(bad)?;
+        let n = session::apply_ops(&sess, vec![op], "mcp").map_err(bad)?;
         if n == 0 {
             return Err(bad(
                 "drop_shadow did not apply (bad #index or non-finite params)",

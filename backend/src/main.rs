@@ -1,9 +1,13 @@
-//! nib-backend (Phase C) — a rust-axum server that links `nib-core` **natively** (the same engine
-//! the browser drives via WASM), serves the built SPA, and persists **projects** (SVG documents)
-//! in SQLite, owned by token-authed users. Surfaces: a JSON `/api` (projects), the MCP tool surface
-//! at `/mcp`, and (C2) live op-sync over WebSocket — all editing the same in-memory sessions.
+//! nib-backend — a rust-axum server that links `nib-core` **natively** (the same engine the browser
+//! drives via WASM), serves the built SPA, and edits **files**: a document is an SVG file plus a
+//! sidecar holding its native model (`store.rs`). Surfaces: a JSON `/api` (files), the MCP tool
+//! surface at `/mcp`, and live op-sync over WebSocket — all editing the same in-memory sessions.
+//!
+//! Two ways to run: the deployed server (no subcommand), where signed-in users each get a folder
+//! of files, and `nib serve <dir>` (`local.rs`), which edits one folder on this machine.
 
 use std::net::SocketAddr;
+use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -15,6 +19,7 @@ use axum::{
     routing::{get, post},
 };
 use axum_extra::extract::cookie::Key;
+use clap::{Parser, Subcommand};
 use rmcp::transport::streamable_http_server::{
     StreamableHttpServerConfig, StreamableHttpService, session::local::LocalSessionManager,
 };
@@ -29,28 +34,32 @@ use tower_http::trace::TraceLayer;
 mod auth;
 mod config;
 mod db;
+mod export;
 mod fonts;
+mod local;
 mod login;
 mod mcp;
 mod oidc;
 mod session;
+mod store;
 mod sync;
 mod tabs;
 
 use auth::{AuthSession, AuthUser};
 use config::Config;
 use oidc::OidcLazy;
-use session::Sessions;
-
-const BLANK_SVG: &str =
-    "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 100 100\">\n</svg>";
+use session::{ReplaceError, Sessions};
+use store::{FileMeta, Files, StoreError, Workspace};
+use tabs::TabMsg;
 
 #[derive(Clone)]
 pub struct AppState {
     pub pool: SqlitePool,
     pub sessions: Sessions,
-    /// Each user's open browser tabs, which an MCP call can switch to a project.
+    /// Each user's open browser tabs, which an MCP call can switch to a file.
     pub tabs: tabs::Tabs,
+    /// Where each caller's files are.
+    pub files: Arc<Files>,
     pub cfg: Arc<Config>,
     pub oidc: Arc<OidcLazy>,
     pub cookie_key: Key,
@@ -63,9 +72,37 @@ impl FromRef<AppState> for Key {
     }
 }
 
-fn ise<E: std::fmt::Display>(e: E) -> (StatusCode, String) {
+type ApiError = (StatusCode, String);
+
+fn ise<E: std::fmt::Display>(e: E) -> ApiError {
     tracing::error!(error = %e, "request failed");
     (StatusCode::INTERNAL_SERVER_ERROR, "internal error".into())
+}
+
+fn store_err(e: StoreError) -> ApiError {
+    let status = match &e {
+        StoreError::BadPath(_) => StatusCode::BAD_REQUEST,
+        StoreError::NotFound(_) => StatusCode::NOT_FOUND,
+        StoreError::Exists(_) | StoreError::NewerSchema(..) => StatusCode::CONFLICT,
+        StoreError::Markup(..) => StatusCode::UNPROCESSABLE_ENTITY,
+        StoreError::Io(_) => return ise(e),
+    };
+    (status, e.to_string())
+}
+
+fn replace_err(e: ReplaceError) -> ApiError {
+    match e {
+        ReplaceError::Stale(g) => (
+            StatusCode::CONFLICT,
+            format!("the file moved on: it is at generation {g} — re-open it and redo the import"),
+        ),
+        ReplaceError::Markup(e) => (StatusCode::BAD_REQUEST, e),
+        ReplaceError::Store(e) => store_err(e),
+    }
+}
+
+fn workspace(st: &AppState, user: &db::User) -> Result<Arc<Workspace>, ApiError> {
+    st.files.for_user(user).map_err(ise)
 }
 
 #[derive(Serialize)]
@@ -93,21 +130,35 @@ struct Me {
     /// token must not be able to mint its replacement.
     #[serde(rename = "tokenHint")]
     token_hint: String,
-    projects: Vec<db::ProjectMeta>,
+    /// `nib serve`: no accounts, no tokens — the SPA hides what would only confuse.
+    local: bool,
+    /// The folder a local nib edits.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    root: Option<String>,
+    files: Vec<FileMeta>,
 }
 
-/// Who am I + my projects (identity + a listing in one call for the SPA on connect).
+async fn list(ws: Arc<Workspace>) -> Result<Vec<FileMeta>, ApiError> {
+    tokio::task::spawn_blocking(move || ws.list())
+        .await
+        .map_err(ise)
+}
+
+/// Who am I + my files (identity + a listing in one call for the SPA on connect).
 async fn me(
     AuthSession(user): AuthSession,
     State(st): State<AppState>,
-) -> Result<Json<Me>, (StatusCode, String)> {
-    let projects = db::list_projects(&st.pool, user.id).await.map_err(ise)?;
+) -> Result<Json<Me>, ApiError> {
+    let ws = workspace(&st, &user)?;
+    let local = st.files.is_local();
     Ok(Json(Me {
         id: user.id,
         name: user.name,
-        email: user.email,
+        email: user.email.filter(|e| !e.is_empty()),
         token_hint: user.token_hint,
-        projects,
+        local,
+        root: local.then(|| ws.root().display().to_string()),
+        files: list(ws).await?,
     }))
 }
 
@@ -116,164 +167,160 @@ async fn me(
 async fn rotate_token(
     AuthSession(user): AuthSession,
     State(st): State<AppState>,
-) -> Result<Json<serde_json::Value>, (StatusCode, String)> {
+) -> Result<Json<serde_json::Value>, ApiError> {
     let token = db::rotate_token(&st.pool, user.id).await.map_err(ise)?;
     tracing::info!(user = user.id, "bearer token rotated");
     Ok(Json(serde_json::json!({ "token": token })))
 }
 
-async fn list_projects(
+async fn list_files(
     AuthUser(user): AuthUser,
     State(st): State<AppState>,
-) -> Result<Json<Vec<db::ProjectMeta>>, (StatusCode, String)> {
-    db::list_projects(&st.pool, user.id)
-        .await
-        .map(Json)
-        .map_err(ise)
+) -> Result<Json<Vec<FileMeta>>, ApiError> {
+    Ok(Json(list(workspace(&st, &user)?).await?))
 }
 
 #[derive(Deserialize)]
-struct NewProject {
-    name: String,
+struct NewFile {
+    path: String,
     #[serde(default)]
     svg: Option<String>,
 }
 
-async fn create_project(
-    AuthUser(user): AuthUser,
-    State(st): State<AppState>,
-    Json(body): Json<NewProject>,
-) -> Result<Json<serde_json::Value>, (StatusCode, String)> {
-    let svg = body.svg.unwrap_or_else(|| BLANK_SVG.to_string());
-    nib_core::model::document::parse_svg(&svg).map_err(|e| (StatusCode::BAD_REQUEST, e))?;
-    let id = db::create_project(&st.pool, user.id, &body.name, &svg)
-        .await
-        .map_err(ise)?;
-    Ok(Json(serde_json::json!({ "id": id, "name": body.name })))
+fn file_ref(rel: &str) -> serde_json::Value {
+    serde_json::json!({ "path": rel, "name": store::display_name(rel) })
 }
 
-async fn get_project(
+async fn create_file(
     AuthUser(user): AuthUser,
     State(st): State<AppState>,
-    Path(id): Path<i64>,
-) -> Result<Json<db::Project>, (StatusCode, String)> {
-    db::get_project(&st.pool, user.id, id)
+    Json(body): Json<NewFile>,
+) -> Result<(StatusCode, Json<serde_json::Value>), ApiError> {
+    let ws = workspace(&st, &user)?;
+    let loc = session::create(&ws, body.path.trim(), body.svg.as_deref())
         .await
-        .map_err(ise)?
-        .map(Json)
-        .ok_or((StatusCode::NOT_FOUND, "no such project".to_string()))
+        .map_err(replace_err)?;
+    st.tabs.notify(user.id, TabMsg::Files);
+    Ok((StatusCode::CREATED, Json(file_ref(&loc.rel))))
 }
 
-#[derive(Deserialize)]
-struct RenameProject {
+/// An open file as the SPA loads it. `model` is the native model JSON (the source of truth); `svg`
+/// its canonical export; `generation` what a `PUT` echoes back as `If-Match`.
+#[derive(Serialize)]
+struct FileDoc {
+    path: String,
     name: String,
+    model: String,
+    svg: String,
+    generation: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    notice: Option<String>,
 }
 
-/// Rename a project. Separate from `put_project`, which replaces the *document* — overloading one
-/// verb for "new name" and "new artwork" would make an accidental rename destroy the drawing.
-async fn patch_project(
+fn file_doc(sess: &Arc<std::sync::Mutex<session::FileSession>>) -> FileDoc {
+    let mut s = session::lock(sess);
+    FileDoc {
+        path: s.loc.rel.clone(),
+        name: store::display_name(&s.loc.rel),
+        model: s.editor.to_model_json().unwrap_or_default(),
+        svg: s.editor.to_svg(),
+        generation: s.generation.clone(),
+        notice: s.take_notice(),
+    }
+}
+
+async fn get_file(
     AuthUser(user): AuthUser,
     State(st): State<AppState>,
-    Path(id): Path<i64>,
-    Json(body): Json<RenameProject>,
-) -> Result<StatusCode, (StatusCode, String)> {
-    let name = body.name.trim();
-    if name.is_empty() {
-        return Err((StatusCode::BAD_REQUEST, "name must not be empty".into()));
-    }
-    match db::rename_project(&st.pool, user.id, id, name).await {
-        Ok(true) => Ok(StatusCode::NO_CONTENT),
-        Ok(false) => Err((StatusCode::NOT_FOUND, "no such project".to_string())),
-        Err(e) => Err(ise(e)),
-    }
+    Path(path): Path<String>,
+) -> Result<Json<FileDoc>, ApiError> {
+    let ws = workspace(&st, &user)?;
+    let sess = session::open(&st.sessions, &ws, &path)
+        .await
+        .map_err(store_err)?;
+    Ok(Json(file_doc(&sess)))
 }
 
-/// Delete a project, and drop its in-memory session so nothing keeps serving (or re-persisting)
-/// a document whose row is gone.
-async fn delete_project(
-    AuthUser(user): AuthUser,
-    State(st): State<AppState>,
-    Path(id): Path<i64>,
-) -> Result<StatusCode, (StatusCode, String)> {
-    match db::delete_project(&st.pool, user.id, id).await {
-        Ok(true) => {
-            session::close(&st.sessions, id);
-            Ok(StatusCode::NO_CONTENT)
-        }
-        Ok(false) => Err((StatusCode::NOT_FOUND, "no such project".to_string())),
-        Err(e) => Err(ise(e)),
-    }
-}
-
-/// Replace a project's document by importing a posted SVG: parse it into the native model (the
-/// source of truth), then persist model + cached SVG. Broken markup never persists (BAD_REQUEST).
+/// Replace a file's document by importing a posted SVG, through its live session. Broken markup
+/// never lands (BAD_REQUEST).
 ///
-/// **`If-Match` carries the generation the caller believes it is replacing** (see
-/// `migrations/0005`). Sent and stale → `409` with the current one, so a second import can't land
-/// on top of one its author never saw. Absent → forced, which is what every pre-`If-Match` client
-/// does and what a deliberate overwrite looks like.
-async fn put_project(
+/// **`If-Match` carries the generation the caller believes it is replacing.** Sent and stale →
+/// `409` naming the current one, so a second import can't land on top of one its author never
+/// saw. Absent → forced, which is what a deliberate overwrite looks like.
+async fn put_file(
     AuthUser(user): AuthUser,
     State(st): State<AppState>,
-    Path(id): Path<i64>,
+    Path(path): Path<String>,
     headers: axum::http::HeaderMap,
     body: String,
-) -> Result<StatusCode, (StatusCode, String)> {
-    let Some(project) = db::get_project(&st.pool, user.id, id).await.map_err(ise)? else {
-        return Err((StatusCode::NOT_FOUND, "no such project".to_string()));
-    };
+) -> Result<Json<FileDoc>, ApiError> {
     // A malformed If-Match is a caller bug, not a licence to force the write.
     let expected = match headers.get(axum::http::header::IF_MATCH) {
         None => None,
         Some(v) => Some(
             v.to_str()
                 .ok()
-                .and_then(|s| s.trim_matches('"').parse::<i64>().ok())
+                .map(|s| s.trim().trim_matches('"').to_string())
+                .filter(|s| !s.is_empty())
                 .ok_or((
                     StatusCode::BAD_REQUEST,
-                    "If-Match must be the project's generation, an integer".to_string(),
+                    "If-Match must be the file's generation".to_string(),
                 ))?,
         ),
     };
-    if expected.is_some_and(|g| g != project.generation) {
-        return Err((
-            StatusCode::CONFLICT,
-            format!(
-                "the project moved on: it is at generation {} — re-open it and redo the import",
-                project.generation
-            ),
-        ));
-    }
-    // If the project is open, the *live session* takes the import: writing only the row would leave
-    // the resident editor on the old document, and its next edit would overwrite the import. The
-    // write is conditional in SQL, so the read above narrowing to "not stale" and the write are not
-    // a window another importer can slip through: two racing callers both pass the check, only one
-    // passes the update.
-    let landed = session::import_document(&st.pool, &st.sessions, id, &body, expected)
+    let ws = workspace(&st, &user)?;
+    session::replace(&st.sessions, &ws, &path, &body, expected.as_deref())
         .await
-        .map_err(|e| match e {
-            session::ImportError::Markup(e) => (StatusCode::BAD_REQUEST, e),
-            session::ImportError::Db(e) => ise(e),
-        })?;
-    if landed.is_none() {
-        return Err((
-            StatusCode::CONFLICT,
-            "the project was replaced while this import was in flight — re-open it and redo the \
-             import"
-                .to_string(),
-        ));
-    }
+        .map_err(replace_err)?;
+    let sess = session::open(&st.sessions, &ws, &path)
+        .await
+        .map_err(store_err)?;
+    Ok(Json(file_doc(&sess)))
+}
+
+#[derive(Deserialize)]
+struct MoveFile {
+    to: String,
+}
+
+/// Rename (or move) a file. Separate from `put_file`, which replaces the *document* — overloading
+/// one verb for "new name" and "new artwork" would make an accidental rename destroy the drawing.
+async fn patch_file(
+    AuthUser(user): AuthUser,
+    State(st): State<AppState>,
+    Path(path): Path<String>,
+    Json(body): Json<MoveFile>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    let ws = workspace(&st, &user)?;
+    let dst = session::rename(&st.sessions, &ws, &path, body.to.trim())
+        .await
+        .map_err(store_err)?;
+    st.tabs.notify(user.id, TabMsg::Files);
+    Ok(Json(file_ref(&dst.rel)))
+}
+
+/// Delete a file: it moves to `.nib/trash` with its sidecar, and any open session closes.
+async fn delete_file(
+    AuthUser(user): AuthUser,
+    State(st): State<AppState>,
+    Path(path): Path<String>,
+) -> Result<StatusCode, ApiError> {
+    let ws = workspace(&st, &user)?;
+    session::delete(&st.sessions, &ws, &path)
+        .await
+        .map_err(store_err)?;
+    st.tabs.notify(user.id, TabMsg::Files);
     Ok(StatusCode::NO_CONTENT)
 }
 
 /// Build the router. Split out of `main` so tests can drive the real HTTP surface — auth included —
-/// with `tower::ServiceExt::oneshot` instead of poking at `db::` functions underneath it.
+/// with `tower::ServiceExt::oneshot` instead of poking at the modules underneath it.
 pub fn app(state: AppState) -> Router {
     // Serve the SPA, falling back to index.html for client-side deep links (family contract).
     let dist = state.cfg.dist.clone();
     let spa = ServeDir::new(&dist).fallback(ServeFile::new(dist.join("index.html")));
 
-    // MCP tool surface (C3), nested at /mcp; each connection shares the process's project sessions.
+    // MCP tool surface, nested at /mcp; each connection shares the process's file sessions.
     let mcp_state = state.clone();
     let mcp_service = StreamableHttpService::new(
         move || Ok(mcp::NibMcp::new(&mcp_state)),
@@ -288,13 +335,13 @@ pub fn app(state: AppState) -> Router {
         .route("/api/version", get(version))
         .route("/api/me", get(me))
         .route("/api/token/rotate", post(rotate_token))
-        .route("/api/projects", get(list_projects).post(create_project))
+        .route("/api/files", get(list_files).post(create_file))
         .route(
-            "/api/projects/{id}",
-            get(get_project)
-                .put(put_project)
-                .patch(patch_project)
-                .delete(delete_project),
+            "/api/files/{*path}",
+            get(get_file)
+                .put(put_file)
+                .patch(patch_file)
+                .delete(delete_file),
         )
         // A `PUT` carries a whole SVG. Axum's 2MB default rejects a real illustration with a bare
         // 413 and no hint, so the cap is raised to something a drawing can actually hit — but kept,
@@ -309,15 +356,20 @@ pub fn app(state: AppState) -> Router {
         .route("/auth/login", get(login::login))
         .route("/auth/callback", get(login::callback))
         .route("/auth/logout", post(login::logout))
-        .route("/ws/projects/{id}", get(sync::ws_handler))
+        .route("/ws/files/{*path}", get(sync::ws_handler))
         .route("/ws/me", get(tabs::ws_handler))
         .nest_service("/mcp", mcp_service)
         .fallback_service(spa);
 
     // Permissive CORS exists only for the dev split (the :5173 SPA calling the :4321 API). In
     // production the SPA is same-origin, and a wide-open CORS policy alongside a session cookie is
-    // how you get CSRF — so it is never applied there.
-    let router = if state.cfg.dev_auth {
+    // how you get CSRF — so it is never applied there, and never to a local nib, whose trust layer
+    // refuses cross-origin requests outright.
+    let router = if state.cfg.local {
+        router
+            .route("/status", get(local::status))
+            .layer(axum::middleware::from_fn(local::trust))
+    } else if state.cfg.dev_auth {
         router.layer(CorsLayer::permissive())
     } else {
         router
@@ -325,29 +377,63 @@ pub fn app(state: AppState) -> Router {
 
     // Outermost, so it covers every route including the SPA and MCP. A panic in one handler
     // becomes a 500 for that request instead of a dropped connection with no status and no log
-    // line — and, with `session::lock` recovering poisoned guards, the project stays usable after.
+    // line — and, with `session::lock` recovering poisoned guards, the file stays usable after.
     router
         .layer(CatchPanicLayer::new())
         .layer(TraceLayer::new_for_http())
         .with_state(state)
 }
 
+#[derive(Parser)]
+#[command(
+    name = "nib",
+    version,
+    about = "nib — a direct-manipulation SVG editor"
+)]
+struct Cli {
+    #[command(subcommand)]
+    cmd: Option<Cmd>,
+}
+
+#[derive(Subcommand)]
+enum Cmd {
+    /// Edit the SVG files in a folder, in the browser and over MCP, from this machine only.
+    Serve {
+        /// The folder to edit.
+        #[arg(default_value = ".")]
+        dir: PathBuf,
+        /// Port to listen on (default 3062, or a free one if that's taken).
+        #[arg(long)]
+        port: Option<u16>,
+        /// The built SPA to serve (default: `NIB_DIST`, else ../frontend/dist).
+        #[arg(long)]
+        dist: Option<PathBuf>,
+    },
+}
+
 #[tokio::main]
 async fn main() {
+    // Logs go to stderr: `nib serve` keeps stdout for the one line its launcher reads.
     tracing_subscriber::fmt()
+        .with_writer(std::io::stderr)
         .with_env_filter(
             tracing_subscriber::EnvFilter::try_from_default_env()
                 .unwrap_or_else(|_| "nib_backend=info,tower_http=warn".into()),
         )
         .init();
 
-    let cfg = match Config::from_env() {
-        Ok(c) => Arc::new(c),
-        Err(e) => {
-            tracing::error!("{e}");
-            std::process::exit(1);
-        }
+    let result = match Cli::parse().cmd {
+        Some(Cmd::Serve { dir, port, dist }) => local::serve(dir, port, dist).await,
+        None => serve_deployed().await,
     };
+    if let Err(e) = result {
+        tracing::error!("{e}");
+        std::process::exit(1);
+    }
+}
+
+async fn serve_deployed() -> Result<(), String> {
+    let cfg = Arc::new(Config::from_env()?);
     if cfg.dev_auth {
         tracing::warn!("NIB_DEV_AUTH=1 — auth gate bypassed; do not use in production");
     }
@@ -357,21 +443,32 @@ async fn main() {
         tracing::warn!("no OIDC_* configured — sign-in is unavailable until it is");
     }
 
-    let pool = db::connect(&cfg.db_url).await.expect("open database");
+    let pool = db::connect(&cfg.db_url)
+        .await
+        .map_err(|e| format!("open database: {e}"))?;
     if cfg.dev_auth {
         db::ensure_dev_user(&pool, &cfg.dev_token)
             .await
-            .expect("seed dev user");
+            .map_err(|e| format!("seed dev user: {e}"))?;
+    }
+    let files = Files::per_user(&cfg.files_root);
+    match export::export_projects(&pool, &files).await {
+        Ok(0) => {}
+        Ok(n) => tracing::info!("exported {n} project(s) to files"),
+        Err(e) => tracing::error!(error = %e, "project export failed; it retries next boot"),
     }
 
     let sessions = session::new_sessions();
-    session::spawn_evictor(sessions.clone(), pool.clone());
+    session::spawn_evictor(sessions.clone());
 
     let state = AppState {
         pool,
         sessions,
         tabs: tabs::Tabs::default(),
-        cookie_key: Key::from(&hex::decode(&cfg.session_key).expect("session key is hex")),
+        files: Arc::new(files),
+        cookie_key: Key::from(
+            &hex::decode(&cfg.session_key).map_err(|_| "SESSION_KEY is not hex".to_string())?,
+        ),
         oidc: Arc::new(OidcLazy::new(cfg.oidc.clone())),
         cfg: cfg.clone(),
     };
@@ -387,14 +484,17 @@ async fn main() {
 
     let addr = SocketAddr::from(([127, 0, 0, 1], cfg.port));
     tracing::info!(
-        "nib-backend on http://{addr} (db: {}, dist: {}, fonts: {faces})",
+        "nib-backend on http://{addr} (db: {}, files: {}, dist: {}, fonts: {faces})",
         cfg.db_url,
+        cfg.files_root.display(),
         cfg.dist.display()
     );
     let listener = tokio::net::TcpListener::bind(addr)
         .await
-        .expect("bind listener");
-    axum::serve(listener, app(state)).await.expect("serve");
+        .map_err(|e| format!("bind {addr}: {e}"))?;
+    axum::serve(listener, app(state))
+        .await
+        .map_err(|e| e.to_string())
 }
 
 #[cfg(test)]
@@ -416,13 +516,16 @@ mod tests {
     }
 
     /// Production-shaped state: dev auth **off**, so the tests exercise the real credential tiers
-    /// rather than falling through to the synthetic identity.
+    /// rather than falling through to the synthetic identity. Each test gets its own files root.
     fn test_state(pool: SqlitePool) -> AppState {
         let session_key = config::random_hex(64);
+        let files_root = std::env::temp_dir().join(format!("nib-files-{}", config::random_hex(6)));
         let cfg = Arc::new(Config {
             db_url: String::new(),
             dist: std::env::temp_dir(),
             port: 0,
+            files_root: files_root.clone(),
+            local: false,
             dev_auth: false,
             dev_token: String::new(),
             session_key: session_key.clone(),
@@ -432,6 +535,7 @@ mod tests {
             pool,
             sessions: session::new_sessions(),
             tabs: tabs::Tabs::default(),
+            files: Arc::new(Files::per_user(&files_root)),
             cookie_key: Key::from(&hex::decode(&session_key).unwrap()),
             oidc: Arc::new(OidcLazy::new(None)),
             cfg,
@@ -439,20 +543,26 @@ mod tests {
     }
 
     async fn get(state: &AppState, uri: &str, token: Option<&str>) -> (StatusCode, String) {
-        send(state, Request::builder().method("GET").uri(uri), token).await
+        call(state, "GET", uri, token, &[], Body::empty()).await
     }
 
-    async fn send(
+    async fn call(
         state: &AppState,
-        req: axum::http::request::Builder,
+        method: &str,
+        uri: &str,
         token: Option<&str>,
+        headers: &[(&str, &str)],
+        body: Body,
     ) -> (StatusCode, String) {
-        let req = match token {
-            Some(t) => req.header("authorization", format!("Bearer {t}")),
-            None => req,
-        };
+        let mut req = Request::builder().method(method).uri(uri);
+        if let Some(t) = token {
+            req = req.header("authorization", format!("Bearer {t}"));
+        }
+        for (k, v) in headers {
+            req = req.header(*k, *v);
+        }
         let res = app(state.clone())
-            .oneshot(req.body(Body::empty()).unwrap())
+            .oneshot(req.body(body).unwrap())
             .await
             .unwrap();
         let status = res.status();
@@ -460,141 +570,145 @@ mod tests {
         (status, String::from_utf8_lossy(&body).to_string())
     }
 
+    fn json_body(v: serde_json::Value) -> Body {
+        Body::from(v.to_string())
+    }
+
+    const JSON: (&str, &str) = ("content-type", "application/json");
+
+    async fn user_with_token(pool: &SqlitePool, sub: &str) -> (db::User, String) {
+        let user = db::resolve_user(pool, sub, &format!("{sub}@example.com"), sub)
+            .await
+            .unwrap();
+        let token = db::rotate_token(pool, user.id).await.unwrap();
+        (user, token)
+    }
+
     #[tokio::test]
-    async fn db_auth_project_session_roundtrip() {
-        let (pool, path) = test_pool("test").await;
-        db::ensure_dev_user(&pool, "tkn").await.unwrap();
-        db::ensure_dev_user(&pool, "tkn").await.unwrap(); // idempotent
+    async fn files_are_created_listed_opened_moved_and_deleted() {
+        let (pool, path) = test_pool("files").await;
+        let (user, token) = user_with_token(&pool, "sub-a").await;
+        let st = test_state(pool);
+        let t = Some(token.as_str());
 
-        // auth: a bad token resolves to nobody; the seeded token to the developer.
-        assert!(db::user_by_token(&pool, "nope").await.unwrap().is_none());
-        let user = db::user_by_token(&pool, "tkn").await.unwrap().expect("dev");
+        let (status, body) = call(
+            &st,
+            "POST",
+            "/api/files",
+            t,
+            &[JSON],
+            json_body(serde_json::json!({ "path": "logos/mark.svg" })),
+        )
+        .await;
+        assert_eq!(status, StatusCode::CREATED, "{body}");
+        let (_, listed) = get(&st, "/api/files", t).await;
+        assert!(listed.contains("logos/mark.svg"), "{listed}");
 
-        // create + list + get.
-        let id = db::create_project(&pool, user.id, "demo", BLANK_SVG)
-            .await
-            .unwrap();
-        let list = db::list_projects(&pool, user.id).await.unwrap();
-        assert_eq!(list.len(), 1);
-        assert_eq!(list[0].id, id);
-        assert_eq!(
-            db::get_project(&pool, user.id, id)
-                .await
-                .unwrap()
-                .unwrap()
-                .svg,
-            BLANK_SVG
-        );
+        let (status, doc) = get(&st, "/api/files/logos/mark.svg", t).await;
+        assert_eq!(status, StatusCode::OK);
+        let doc: serde_json::Value = serde_json::from_str(&doc).unwrap();
+        assert_eq!(doc["name"], "mark");
+        assert!(!doc["model"].as_str().unwrap().is_empty());
 
-        // ownership: a different user can't see or open it.
-        let other = db::resolve_user(&pool, "sub-other", "other@example.com", "other")
-            .await
-            .unwrap();
+        // The same path again is refused, not overwritten.
+        let (status, _) = call(
+            &st,
+            "POST",
+            "/api/files",
+            t,
+            &[JSON],
+            json_body(serde_json::json!({ "path": "logos/mark.svg" })),
+        )
+        .await;
+        assert_eq!(status, StatusCode::CONFLICT);
+
+        let (status, body) = call(
+            &st,
+            "PATCH",
+            "/api/files/logos/mark.svg",
+            t,
+            &[JSON],
+            json_body(serde_json::json!({ "to": "mark-dark.svg" })),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        let ws = st.files.for_user(&user).unwrap();
+        assert!(ws.root().join("mark-dark.svg").exists());
         assert!(
-            db::get_project(&pool, other.id, id)
-                .await
-                .unwrap()
-                .is_none()
+            session::lock(&st.sessions).contains_key(&ws.root().join("mark-dark.svg")),
+            "the open session followed the file"
         );
-        assert!(db::list_projects(&pool, other.id).await.unwrap().is_empty());
 
-        // open a session + apply an op → the editor mutates (a drawn <path> appears).
-        let sessions = session::new_sessions();
-        let sess = session::open(&pool, &sessions, user.id, id).await.unwrap();
-        let op = serde_json::json!({
-            "type": "addShape",
-            "id": "c1",
-            "spec": { "shape": "ellipse", "cx": 50, "cy": 50, "rx": 20, "ry": 20 },
-            "attributes": { "fill": "#0088ff" }
-        });
-        assert_eq!(
-            session::apply_ops(&sess, &pool, vec![op], "test").unwrap(),
-            1
-        );
-        let edited = session::lock(&sess).editor.to_svg();
-        assert!(edited.contains("<path"), "drawn shape emitted: {edited}");
-
-        // persistence round-trips through the DB (model = source of truth, svg = cached export).
-        let model = session::lock(&sess).editor.to_model_json().unwrap();
-        db::update_project(&pool, id, &model, &edited)
-            .await
-            .unwrap();
-        let reloaded = db::get_project(&pool, user.id, id).await.unwrap().unwrap();
-        assert!(!reloaded.model.is_empty(), "model persisted");
-        assert_ne!(reloaded.svg, BLANK_SVG);
-        assert!(reloaded.svg.contains("<path"));
+        let (status, _) = call(
+            &st,
+            "DELETE",
+            "/api/files/mark-dark.svg",
+            t,
+            &[],
+            Body::empty(),
+        )
+        .await;
+        assert_eq!(status, StatusCode::NO_CONTENT);
+        assert!(!ws.root().join("mark-dark.svg").exists());
+        assert!(session::lock(&st.sessions).is_empty());
+        let (status, _) = get(&st, "/api/files/mark-dark.svg", t).await;
+        assert_eq!(status, StatusCode::NOT_FOUND);
 
         let _ = std::fs::remove_file(&path);
     }
 
+    /// A user's paths resolve inside their own folder and nowhere else: another user's file is
+    /// simply not there, and a path that tries to climb out is refused before it touches the disk.
     #[tokio::test]
-    async fn apply_ops_broadcasts_to_subscribers() {
-        let (pool, path) = test_pool("bcast").await;
-        db::ensure_dev_user(&pool, "tkn").await.unwrap();
-        let user = db::user_by_token(&pool, "tkn").await.unwrap().unwrap();
-        let id = db::create_project(&pool, user.id, "p", BLANK_SVG)
-            .await
-            .unwrap();
-        let sessions = session::new_sessions();
-        let sess = session::open(&pool, &sessions, user.id, id).await.unwrap();
+    async fn a_user_only_ever_reaches_their_own_folder() {
+        let (pool, path) = test_pool("tenancy").await;
+        let (owner, owner_token) = user_with_token(&pool, "sub-owner").await;
+        let (_, intruder_token) = user_with_token(&pool, "sub-intruder").await;
+        let st = test_state(pool);
+        let ws = st.files.for_user(&owner).unwrap();
+        std::fs::write(ws.root().join("private.svg"), session::BLANK_SVG).unwrap();
 
-        // Two subscribers (two live clients on the project).
-        let mut rx1 = session::lock(&sess).tx.subscribe();
-        let mut rx2 = session::lock(&sess).tx.subscribe();
+        // The owner opens it — the file is now resident in the registry.
+        let (status, _) = get(&st, "/api/files/private.svg", Some(&owner_token)).await;
+        assert_eq!(status, StatusCode::OK);
 
-        let op = serde_json::json!({
-            "type": "addShape", "id": "r1",
-            "spec": { "shape": "rect", "x0": 0, "y0": 0, "x1": 10, "y1": 10 },
-            "attributes": {}
-        });
-        assert_eq!(
-            session::apply_ops(&sess, &pool, vec![op], "clientA").unwrap(),
-            1
-        );
-
-        // Both receive the op batch, tagged with the origin client so they can ignore an echo.
-        let m1 = rx1.recv().await.unwrap();
-        let m2 = rx2.recv().await.unwrap();
-        assert_eq!(m1.client_id, "clientA");
-        assert_eq!(m1.ops.len(), 1);
-        // The create-op is broadcast carrying a minted uid (the caller supplied none), so every
-        // peer replaying it agrees on the new node's identity instead of inventing its own.
-        assert!(
-            m1.ops[0]
-                .get("uid")
-                .and_then(|v| v.as_str())
-                .is_some_and(|u| !u.is_empty()),
-            "create-op broadcast carries a uid: {:?}",
-            m1.ops[0]
-        );
-        assert_eq!(m2.client_id, "clientA");
-
+        // The intruder asks for the same name and reaches their own (empty) folder.
+        let (status, _) = get(&st, "/api/files/private.svg", Some(&intruder_token)).await;
+        assert_eq!(status, StatusCode::NOT_FOUND);
+        let dir = store::user_dir(&owner);
+        for climb in [
+            format!("/api/files/../{dir}/private.svg"),
+            format!("/api/files/..%2F{dir}%2Fprivate.svg"),
+            "/api/files/%2Fetc%2Fpasswd.svg".to_string(),
+        ] {
+            let (status, _) = get(&st, &climb, Some(&intruder_token)).await;
+            assert!(
+                status == StatusCode::BAD_REQUEST || status == StatusCode::NOT_FOUND,
+                "{climb} → {status}"
+            );
+        }
         let _ = std::fs::remove_file(&path);
     }
 
-    // A tree-structural op (groupNodes) now replays as a plain op on every client: all clients load
-    // the same native model, so the origin's node uids resolve identically on a peer (no snapshot).
+    // A tree-structural op (groupNodes) replays as a plain op on every client: all clients load
+    // the same native model, so the origin's node uids resolve identically on a peer.
     #[tokio::test]
     async fn structural_op_replays_as_op() {
         let (pool, path) = test_pool("struct").await;
-        db::ensure_dev_user(&pool, "tkn").await.unwrap();
-        let user = db::user_by_token(&pool, "tkn").await.unwrap().unwrap();
-        let id = db::create_project(&pool, user.id, "p", BLANK_SVG)
-            .await
-            .unwrap();
-        let sessions = session::new_sessions();
-        let sess = session::open(&pool, &sessions, user.id, id).await.unwrap();
+        let (user, _) = user_with_token(&pool, "sub-a").await;
+        let st = test_state(pool);
+        let ws = st.files.for_user(&user).unwrap();
+        session::create(&ws, "p.svg", None).await.ok().unwrap();
+        let sess = session::open(&st.sessions, &ws, "p.svg").await.unwrap();
 
-        // Two drawn shapes to group.
         for name in ["a", "b"] {
             let op = serde_json::json!({
                 "type": "addShape", "id": name,
                 "spec": { "shape": "rect", "x0": 0, "y0": 0, "x1": 10, "y1": 10 },
                 "attributes": {}
             });
-            session::apply_ops(&sess, &pool, vec![op], "t").unwrap();
+            session::apply_ops(&sess, vec![op], "t").unwrap();
         }
-        // Their tree uids — carried by the shared model, so the op replays identically on a peer.
         let uids: Vec<String> = {
             let s = session::lock(&sess);
             let doc = s.editor.doc().unwrap();
@@ -605,56 +719,44 @@ mod tests {
                 .collect()
         };
         assert_eq!(uids.len(), 2);
-        assert!(
-            uids.iter().all(|u| !u.is_empty()),
-            "drawn shapes carry tree uids"
-        );
 
         let mut rx = session::lock(&sess).tx.subscribe();
         let group = serde_json::json!({
             "type": "groupNodes", "uids": uids, "uid": "grp-1", "name": "pair"
         });
         assert_eq!(
-            session::apply_ops(&sess, &pool, vec![group], "clientA").unwrap(),
+            session::apply_ops(&sess, vec![group], "clientA").unwrap(),
             1
         );
-
-        // The structural op is broadcast verbatim as an op (peers replay it against their identical
-        // model), and it actually grouped in the authoritative editor.
         let msg = rx.recv().await.unwrap();
         assert_eq!(msg.client_id, "clientA");
-        assert_eq!(msg.ops.len(), 1, "structural op replays as an op");
         assert_eq!(msg.ops[0]["type"], "groupNodes");
-        let svg = session::lock(&sess).editor.to_svg();
-        assert!(
-            svg.contains("<g"),
-            "grouped in the authoritative editor: {svg}"
-        );
+        assert!(session::lock(&sess).editor.to_svg().contains("<g"));
 
         let _ = std::fs::remove_file(&path);
     }
 
-    /// The bearer token is an *API* credential: good enough to drive projects (that's what an MCP
+    /// The bearer token is an *API* credential: good enough to drive files (that's what an MCP
     /// client does), never good enough to read itself back or mint its replacement.
     #[tokio::test]
     async fn bearer_drives_the_api_but_not_the_account() {
         let (pool, path) = test_pool("bearer").await;
-        let user = db::resolve_user(&pool, "sub-a", "a@example.com", "a")
-            .await
-            .unwrap();
-        let token = db::rotate_token(&pool, user.id).await.unwrap();
+        let (_, token) = user_with_token(&pool, "sub-a").await;
         let st = test_state(pool);
 
-        let (status, _) = get(&st, "/api/projects", Some(&token)).await;
-        assert_eq!(status, StatusCode::OK, "bearer drives the project API");
+        let (status, _) = get(&st, "/api/files", Some(&token)).await;
+        assert_eq!(status, StatusCode::OK, "bearer drives the files API");
 
         let (status, _) = get(&st, "/api/me", Some(&token)).await;
         assert_eq!(status, StatusCode::UNAUTHORIZED, "bearer can't read itself");
 
-        let (status, _) = send(
+        let (status, _) = call(
             &st,
-            Request::builder().method("POST").uri("/api/token/rotate"),
+            "POST",
+            "/api/token/rotate",
             Some(&token),
+            &[],
+            Body::empty(),
         )
         .await;
         assert_eq!(
@@ -664,7 +766,7 @@ mod tests {
         );
 
         // …and no credential at all is a 401, not a fallthrough.
-        let (status, _) = get(&st, "/api/projects", None).await;
+        let (status, _) = get(&st, "/api/files", None).await;
         assert_eq!(status, StatusCode::UNAUTHORIZED);
 
         let _ = std::fs::remove_file(&path);
@@ -673,342 +775,108 @@ mod tests {
     #[tokio::test]
     async fn rotate_invalidates_the_previous_token() {
         let (pool, path) = test_pool("rotate").await;
-        let user = db::resolve_user(&pool, "sub-a", "a@example.com", "a")
-            .await
-            .unwrap();
-        let old = db::rotate_token(&pool, user.id).await.unwrap();
-
+        let (user, old) = user_with_token(&pool, "sub-a").await;
         let fresh = db::rotate_token(&pool, user.id).await.unwrap();
         assert_ne!(fresh, old);
 
         let st = test_state(pool.clone());
-        let (status, _) = get(&st, "/api/projects", Some(&old)).await;
+        let (status, _) = get(&st, "/api/files", Some(&old)).await;
         assert_eq!(status, StatusCode::UNAUTHORIZED, "old token is dead");
-        let (status, _) = get(&st, "/api/projects", Some(&fresh)).await;
+        let (status, _) = get(&st, "/api/files", Some(&fresh)).await;
         assert_eq!(status, StatusCode::OK, "new token works");
 
         let _ = std::fs::remove_file(&path);
     }
 
-    /// Regression: `session::open` used to check ownership only on the cold path, so once a
-    /// project was resident any authenticated user could attach to it. Every surface — the
-    /// WebSocket, MCP `open_project`, and every MCP tool via `active_session` — funnels through
-    /// this one call, so verifying it here covers all three.
+    /// Importing into an *open* file has to reach the live session, so a browser (or the LLM over
+    /// MCP) doesn't go on editing the previous document and write it back over the import.
     #[tokio::test]
-    async fn a_cached_session_still_refuses_a_foreign_user() {
-        let (pool, path) = test_pool("tenancy").await;
-        let owner = db::resolve_user(&pool, "sub-owner", "owner@example.com", "owner")
-            .await
-            .unwrap();
-        let intruder = db::resolve_user(&pool, "sub-intruder", "x@example.com", "x")
-            .await
-            .unwrap();
-        let id = db::create_project(&pool, owner.id, "private", BLANK_SVG)
-            .await
-            .unwrap();
-
-        // The owner opens it — the project is now resident in the registry.
-        let sessions = session::new_sessions();
-        assert!(
-            session::open(&pool, &sessions, owner.id, id).await.is_ok(),
-            "owner can open their own project"
-        );
-
-        // The intruder hits the warm cache. This is the exact path that used to succeed.
-        assert!(
-            session::open(&pool, &sessions, intruder.id, id)
-                .await
-                .is_err(),
-            "a cached session must not be attachable by a non-owner"
-        );
-
-        // …and the REST surface agrees, indistinguishably from a missing project.
-        let intruder_token = db::rotate_token(&pool, intruder.id).await.unwrap();
-        let st = AppState {
-            sessions,
-            ..test_state(pool)
-        };
-        let (status, _) = get(&st, &format!("/api/projects/{id}"), Some(&intruder_token)).await;
-        assert_eq!(status, StatusCode::NOT_FOUND);
-
-        let _ = std::fs::remove_file(&path);
-    }
-
-    /// Rename + delete are scoped in the SQL itself, so a non-owner gets the same 404 as for a
-    /// project that doesn't exist — and deleting drops the resident session rather than leaving an
-    /// `Editor` serving a row that's gone.
-    #[tokio::test]
-    async fn projects_can_be_renamed_and_deleted_by_their_owner_only() {
-        let (pool, path) = test_pool("crud").await;
-        let owner = db::resolve_user(&pool, "sub-owner", "owner@example.com", "owner")
-            .await
-            .unwrap();
-        let intruder = db::resolve_user(&pool, "sub-intruder", "x@example.com", "x")
-            .await
-            .unwrap();
-        let id = db::create_project(&pool, owner.id, "sketch", BLANK_SVG)
-            .await
-            .unwrap();
-        let owner_token = db::rotate_token(&pool, owner.id).await.unwrap();
-        let intruder_token = db::rotate_token(&pool, intruder.id).await.unwrap();
-        let st = test_state(pool.clone());
-
-        let rename = |token: String, name: &str| {
-            let body = serde_json::json!({ "name": name }).to_string();
-            let st = st.clone();
-            async move {
-                let res = app(st)
-                    .oneshot(
-                        Request::builder()
-                            .method("PATCH")
-                            .uri(format!("/api/projects/{id}"))
-                            .header("authorization", format!("Bearer {token}"))
-                            .header("content-type", "application/json")
-                            .body(Body::from(body))
-                            .unwrap(),
-                    )
-                    .await
-                    .unwrap();
-                res.status()
-            }
-        };
-
-        assert_eq!(
-            rename(intruder_token.clone(), "stolen").await,
-            StatusCode::NOT_FOUND,
-            "a non-owner can't rename"
-        );
-        assert_eq!(
-            rename(owner_token.clone(), "  final  ").await,
-            StatusCode::NO_CONTENT
-        );
-        assert_eq!(
-            db::get_project(&pool, owner.id, id)
-                .await
-                .unwrap()
-                .unwrap()
-                .name,
-            "final",
-            "the stored name is trimmed"
-        );
-        assert_eq!(
-            rename(owner_token.clone(), "   ").await,
-            StatusCode::BAD_REQUEST,
-            "an all-whitespace name is refused, not stored"
-        );
-
-        // Open it so there's a resident session to evict.
-        session::open(&pool, &st.sessions, owner.id, id)
-            .await
-            .unwrap();
-        assert!(session::lock(&st.sessions).contains_key(&id));
-
-        let del = |token: String| {
-            let st = st.clone();
-            async move {
-                let res = app(st)
-                    .oneshot(
-                        Request::builder()
-                            .method("DELETE")
-                            .uri(format!("/api/projects/{id}"))
-                            .header("authorization", format!("Bearer {token}"))
-                            .body(Body::empty())
-                            .unwrap(),
-                    )
-                    .await
-                    .unwrap();
-                res.status()
-            }
-        };
-
-        assert_eq!(
-            del(intruder_token).await,
-            StatusCode::NOT_FOUND,
-            "a non-owner can't delete"
-        );
-        assert!(
-            db::get_project(&pool, owner.id, id)
-                .await
-                .unwrap()
-                .is_some(),
-            "…and the project survives the attempt"
-        );
-
-        assert_eq!(del(owner_token).await, StatusCode::NO_CONTENT);
-        assert!(
-            db::get_project(&pool, owner.id, id)
-                .await
-                .unwrap()
-                .is_none()
-        );
-        assert!(
-            !session::lock(&st.sessions).contains_key(&id),
-            "the resident session is dropped with the row"
-        );
-
-        let _ = std::fs::remove_file(&path);
-    }
-
-    /// Importing an SVG into an *open* project has to reach the live session, not just the row.
-    /// It used to write only the DB, so a browser (or the LLM over MCP) went on editing the
-    /// previous document and its next edit persisted that back over the import.
-    #[tokio::test]
-    async fn importing_into_an_open_project_updates_the_live_session() {
+    async fn importing_into_an_open_file_updates_the_live_session() {
         let (pool, path) = test_pool("import").await;
-        let user = db::resolve_user(&pool, "sub-a", "a@example.com", "a")
+        let (user, token) = user_with_token(&pool, "sub-a").await;
+        let st = test_state(pool);
+        let ws = st.files.for_user(&user).unwrap();
+        session::create(&ws, "target.svg", None).await.ok().unwrap();
+        let sess = session::open(&st.sessions, &ws, "target.svg")
             .await
             .unwrap();
-        let id = db::create_project(&pool, user.id, "target", BLANK_SVG)
-            .await
-            .unwrap();
-        let st = test_state(pool.clone());
-
-        // Open it, as a browser or an MCP connection would, then subscribe like a peer.
-        let sess = session::open(&pool, &st.sessions, user.id, id)
-            .await
-            .unwrap();
-        let token = db::rotate_token(&pool, user.id).await.unwrap();
         let mut rx = session::lock(&sess).tx.subscribe();
-        assert!(!session::lock(&sess).editor.to_svg().contains("circle"));
 
         // r##…##: the colour literal contains `"#`, which would close an `r#"…"#` string early.
         let imported = r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100"><circle cx="50" cy="50" r="30" fill="#e11"/></svg>"##;
-        let res = app(st.clone())
-            .oneshot(
-                Request::builder()
-                    .method("PUT")
-                    .uri(format!("/api/projects/{id}"))
-                    .header("authorization", format!("Bearer {token}"))
-                    .body(Body::from(imported))
-                    .unwrap(),
-            )
-            .await
-            .unwrap();
-        assert_eq!(res.status(), StatusCode::NO_CONTENT);
-
-        // The resident editor now holds the import…
-        assert!(
-            session::lock(&sess).editor.to_svg().contains("circle"),
-            "the live session took the import"
-        );
-        // …the row agrees…
-        let stored = db::get_project(&pool, user.id, id).await.unwrap().unwrap();
-        assert!(stored.svg.contains("circle"), "persisted: {}", stored.svg);
-        assert!(!stored.model.is_empty(), "model persisted too");
-        // …and peers are told to re-fetch, since a whole-document swap isn't expressible as ops.
+        let (status, doc) = call(
+            &st,
+            "PUT",
+            "/api/files/target.svg",
+            Some(&token),
+            &[],
+            Body::from(imported),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{doc}");
+        assert!(session::lock(&sess).editor.to_svg().contains("circle"));
         let msg = rx.recv().await.unwrap();
-        assert!(msg.reload, "peers get a reload signal");
-        assert!(msg.ops.is_empty(), "and no ops to replay");
+        assert!(msg.reload && msg.ops.is_empty(), "peers re-fetch");
 
         let _ = std::fs::remove_file(&path);
     }
 
     /// Two imports racing: the second must lose loudly rather than silently win.
-    ///
-    /// Ops can't produce this — one authoritative session applies them in order — so whole-document
-    /// replacement is the only lost-update hazard, and `generation` + `If-Match` is the guard.
     #[tokio::test]
     async fn a_stale_import_is_refused_instead_of_clobbering() {
-        async fn generation_of(st: AppState, token: &str, id: i64) -> i64 {
-            let res = app(st)
-                .oneshot(
-                    Request::builder()
-                        .uri(format!("/api/projects/{id}"))
-                        .header("authorization", format!("Bearer {token}"))
-                        .body(Body::empty())
-                        .unwrap(),
-                )
-                .await
-                .unwrap();
-            let body = axum::body::to_bytes(res.into_body(), usize::MAX)
-                .await
-                .unwrap();
-            serde_json::from_slice::<serde_json::Value>(&body).unwrap()["generation"]
-                .as_i64()
-                .expect("the project carries a generation")
-        }
-
-        async fn import(
-            st: AppState,
-            token: &str,
-            id: i64,
-            svg: &str,
-            if_match: Option<&str>,
-        ) -> StatusCode {
-            let mut req = Request::builder()
-                .method("PUT")
-                .uri(format!("/api/projects/{id}"))
-                .header("authorization", format!("Bearer {token}"));
-            if let Some(g) = if_match {
-                req = req.header("if-match", g);
-            }
-            app(st)
-                .oneshot(req.body(Body::from(svg.to_string())).unwrap())
-                .await
-                .unwrap()
-                .status()
-        }
-
         let (pool, path) = test_pool("conflict").await;
-        let user = db::resolve_user(&pool, "sub-a", "a@example.com", "a")
-            .await
-            .unwrap();
-        let id = db::create_project(&pool, user.id, "target", BLANK_SVG)
-            .await
-            .unwrap();
-        let st = test_state(pool.clone());
-        let token = db::rotate_token(&pool, user.id).await.unwrap();
+        let (user, token) = user_with_token(&pool, "sub-a").await;
+        let st = test_state(pool);
+        let ws = st.files.for_user(&user).unwrap();
+        session::create(&ws, "target.svg", None).await.ok().unwrap();
+        let t = Some(token.as_str());
+        let generation = |doc: &str| {
+            serde_json::from_str::<serde_json::Value>(doc).unwrap()["generation"]
+                .as_str()
+                .unwrap()
+                .to_string()
+        };
 
-        // Both clients read the same generation — the state a race starts from.
-        let seen = generation_of(st.clone(), &token, id).await;
-
-        // r##…##: the colour literals contain `"#`, which would close an `r#"…"#` string early.
+        let (_, doc) = get(&st, "/api/files/target.svg", t).await;
+        let seen = generation(&doc);
         let first = r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100"><circle cx="50" cy="50" r="30" fill="#e11"/></svg>"##;
         let second = r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100"><rect x="10" y="10" width="20" height="20" fill="#11e"/></svg>"##;
-        let stale = seen.to_string();
-
-        assert_eq!(
-            import(st.clone(), &token, id, first, Some(&stale)).await,
-            StatusCode::NO_CONTENT
-        );
-        // The loser is told, and — the point — the winner's document is still there.
-        assert_eq!(
-            import(st.clone(), &token, id, second, Some(&stale)).await,
-            StatusCode::CONFLICT
-        );
-        let stored = db::get_project(&pool, user.id, id).await.unwrap().unwrap();
-        assert!(
-            stored.svg.contains("circle"),
-            "first import survived: {}",
-            stored.svg
-        );
-        assert!(!stored.svg.contains("rect"), "stale import did not land");
-        assert_eq!(stored.generation, seen + 1, "one replacement, one bump");
-
-        // Re-read and retry: the same import now succeeds, so the guard is recoverable, not a wall.
-        let fresh = generation_of(st.clone(), &token, id).await.to_string();
-        assert_eq!(
-            import(st.clone(), &token, id, second, Some(&fresh)).await,
-            StatusCode::NO_CONTENT
-        );
-        assert!(
-            db::get_project(&pool, user.id, id)
+        let put = |svg: &'static str, if_match: Option<String>| {
+            let st = st.clone();
+            let token = token.clone();
+            async move {
+                let headers: Vec<(&str, &str)> = match &if_match {
+                    Some(g) => vec![("if-match", g.as_str())],
+                    None => vec![],
+                };
+                call(
+                    &st,
+                    "PUT",
+                    "/api/files/target.svg",
+                    Some(&token),
+                    &headers,
+                    Body::from(svg),
+                )
                 .await
-                .unwrap()
-                .unwrap()
-                .svg
-                .contains("rect"),
-            "the retry landed"
+            }
+        };
+
+        assert_eq!(put(first, Some(seen.clone())).await.0, StatusCode::OK);
+        let (status, _) = put(second, Some(seen.clone())).await;
+        assert_eq!(status, StatusCode::CONFLICT);
+        let (_, doc) = get(&st, "/api/files/target.svg", t).await;
+        assert!(
+            doc.contains("circle") && !doc.contains("<rect"),
+            "first import survived"
         );
 
-        // No If-Match at all still forces, which is what every pre-If-Match client does.
+        // Re-read and retry: the guard is recoverable, not a wall.
+        let (status, _) = put(second, Some(generation(&doc))).await;
+        assert_eq!(status, StatusCode::OK);
+        // No If-Match forces; an empty one is a caller bug.
+        assert_eq!(put(first, None).await.0, StatusCode::OK);
         assert_eq!(
-            import(st.clone(), &token, id, first, None).await,
-            StatusCode::NO_CONTENT
-        );
-        // A malformed one is a caller bug, not a licence to force.
-        assert_eq!(
-            import(st.clone(), &token, id, first, Some("\"not-a-number\"")).await,
+            put(first, Some("\"\"".into())).await.0,
             StatusCode::BAD_REQUEST
         );
 

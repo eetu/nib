@@ -19,7 +19,7 @@ class Account {
   freshToken = $state<string | null>(null);
 
   /** In-flight `/api/me`, shared by concurrent callers. Two mount together on a fresh load — the
-   *  header's project link and the projects panel — and `/api/me` is the call that bounces an
+   *  header's file link and the files panel — and `/api/me` is the call that bounces an
    *  expired session to the login, so firing it twice means two redirects racing each other. */
   #loading: Promise<void> | null = null;
 

@@ -1,0 +1,28 @@
+{
+  "name": "@anarkisti/nib-linux-x64",
+  "version": "0.1.0",
+  "description": "The Linux x64 binary for @anarkisti/nib.",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/eetu/nib.git",
+    "directory": "npm/platforms/linux-x64"
+  },
+  "homepage": "https://github.com/eetu/nib#readme",
+  "os": [
+    "linux"
+  ],
+  "cpu": [
+    "x64"
+  ],
+  "files": [
+    "bin"
+  ],
+  "preferUnplugged": true,
+  "publishConfig": {
+    "access": "public",
+    "executableFiles": [
+      "./bin/nib"
+    ]
+  }
+}

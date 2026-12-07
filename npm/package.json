@@ -1,0 +1,76 @@
+{
+  "name": "@anarkisti/nib",
+  "version": "0.1.0",
+  "description": "nib, the SVG path editor, on a folder of SVGs: a Vite plugin and a `nib` command serving the editor, with an MCP server for drawing alongside a model.",
+  "license": "MIT",
+  "keywords": [
+    "svg",
+    "vector",
+    "editor",
+    "vite-plugin",
+    "mcp",
+    "model-context-protocol"
+  ],
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/eetu/nib.git",
+    "directory": "npm"
+  },
+  "homepage": "https://github.com/eetu/nib#readme",
+  "type": "module",
+  "bin": "./dist/nib.js",
+  "exports": {
+    "./vite": {
+      "types": "./types/vite.d.ts",
+      "import": "./dist/vite.js"
+    },
+    "./package.json": "./package.json"
+  },
+  "files": [
+    "dist",
+    "types",
+    "app"
+  ],
+  "workspaces": [
+    "platforms/*"
+  ],
+  "engines": {
+    "node": ">=22"
+  },
+  "publishConfig": {
+    "access": "public"
+  },
+  "scripts": {
+    "build": "node scripts/clean.mjs dist && tsc -p tsconfig.build.json && publint --pack false --strict",
+    "prepack": "yarn build && node scripts/app.mjs --check",
+    "typecheck": "tsc --noEmit",
+    "lint": "biome check .",
+    "lint:fix": "biome check --write .",
+    "validate": "yarn typecheck && yarn lint && node scripts/sync-version.mjs --check",
+    "smoke": "node scripts/publish-smoke.mjs",
+    "sync-version": "node scripts/sync-version.mjs"
+  },
+  "optionalDependencies": {
+    "@anarkisti/nib-darwin-arm64": "0.1.0",
+    "@anarkisti/nib-darwin-x64": "0.1.0",
+    "@anarkisti/nib-linux-arm64": "0.1.0",
+    "@anarkisti/nib-linux-x64": "0.1.0"
+  },
+  "peerDependencies": {
+    "vite": ">=6"
+  },
+  "peerDependenciesMeta": {
+    "vite": {
+      "optional": true
+    }
+  },
+  "devDependencies": {
+    "@anarkisti/biome-config": "^1.1.1",
+    "@biomejs/biome": "2.6.10",
+    "@types/node": "^26.6.11",
+    "publint": "^0.3.25",
+    "typescript": "^6.0.3",
+    "vite": "^8.4.1"
+  },
+  "packageManager": "yarn@4.16.0"
+}

@@ -82,3 +82,22 @@ test-e2e: build
 # Autofix lint + format.
 fix:
     cd frontend && node .yarn/releases/yarn-*.cjs lint:fix
+
+# The editor for the npm package (npm/app): connected mode, served at the root of nib's origin.
+npm-app: opt-core
+    cd frontend && env -u BASE_PATH VITE_NIB_BACKEND=1 node .yarn/releases/yarn-*.cjs build
+    node npm/scripts/app.mjs
+
+# This machine's nib-backend into its npm platform package, so `just npm-smoke` runs it for real.
+npm-binary:
+    cargo build --release -p nib-backend
+    p="$(node -p 'process.platform + "-" + process.arch')" && mkdir -p "npm/platforms/$p/bin" && cp target/release/nib-backend "npm/platforms/$p/bin/nib"
+
+# The npm package's gate + publish smoke (stand-ins for what npm-app/npm-binary haven't placed).
+npm-smoke:
+    cd npm && node .yarn/releases/yarn-*.cjs install && node .yarn/releases/yarn-*.cjs validate && node .yarn/releases/yarn-*.cjs smoke
+
+# Open the release pull request for a version (`--draft` to hold it): CI's Ship job merges it,
+# tags it and publishes once it is green.
+release version *flags:
+    scripts/release.sh {{version}} {{flags}}
