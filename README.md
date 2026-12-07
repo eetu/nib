@@ -41,8 +41,8 @@ Point it at a **folder** of generated SVGs, refine each, save in place.
   is rejected without losing your document.
 - **Close a loop by snapping** an endpoint onto the subpath's start.
 - Zoom/pan (pinch or ⌘/Ctrl-scroll to zoom), undo/redo.
-- **Settings**: light / dark / auto theme, and a canvas backdrop
-  (checker / light / dark) to preview the SVG against.
+- **Settings**: light / dark / auto theme. The header sets the document's
+  backdrop (transparent / light / dark) to preview the SVG against.
 - Save back in place (or download); live SVG source view + copy.
 
 Unedited markup is preserved byte-for-byte — only the paths you touch are rewritten.
@@ -67,12 +67,19 @@ just test       # unit tests
 just build      # production build → frontend/dist
 ```
 
-Fully client-side (SvelteKit SPA). **Folder open/save is Chromium-only** (File
-System Access API); the paste / open-file / download fallbacks work everywhere.
+The live demo is the standalone editor, a static build deployed to **GitHub
+Pages** on every push to `main` (`.github/workflows/pages.yaml`). Its folder
+open/save is Chromium-only (File System Access API); the paste / open-file /
+download fallbacks work everywhere.
 
-Deployed as a static build to **GitHub Pages** on every push to `main`
-(`.github/workflows/pages.yaml`). It stays SPA-only by design — a backend, if
-ever added, would just be another way to serve the same `dist/`.
+## On a folder, with an LLM drawing alongside
+
+`nib serve <dir>` runs the editor on a folder of SVGs: every edit is written to
+the file as you make it, an edit made on disk shows up on the canvas, and an MCP
+server at `/mcp` lets a model draw in the same documents while you watch. In a
+Vite project, the [`@anarkisti/nib`](./npm) plugin starts it with the dev server.
+What an SVG can't hold (stable ids, live booleans, the backdrop) is kept in
+`.nib/models/` beside the files.
 
 See [`CLAUDE.md`](./CLAUDE.md) for architecture and the `nib-design` skill for
 the visual identity.

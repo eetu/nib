@@ -161,6 +161,9 @@ class DocumentStore {
   // Told when the whole document is replaced rather than edited — ops can't express that, so
   // connected mode needs to react (push the import into the project, or detach).
   #replaceSink: ((r: DocumentReplacement) => void) | null = null;
+  // Connected mode: undo/redo step the file's history on the server, which every client shares. A
+  // local step would leave the canvas and the file disagreeing; the server answers with a reload.
+  #historySink = $state<((step: "undo" | "redo") => void) | null>(null);
   #persist = debounce(() => {
     saveState<Session>(SESSION_KEY, {
       doc: this.doc,
@@ -363,11 +366,13 @@ class DocumentStore {
     return this.selection ? this.#nodeAt(this.selection) : null;
   }
 
+  // Attached to a file, the history is the server's, which this client can't see — so the buttons
+  // stay live, and a step with nothing to take back does nothing.
   get canUndo(): boolean {
-    return this.#canUndo;
+    return this.#historySink !== null || this.#canUndo;
   }
   get canRedo(): boolean {
-    return this.#canRedo;
+    return this.#historySink !== null || this.#canRedo;
   }
   get hasDocument(): boolean {
     return this.doc !== null;
@@ -1359,7 +1364,16 @@ class DocumentStore {
     this.#persist();
   }
 
+  /** Wire (or clear, `null`) where undo/redo go while attached to a file. */
+  setHistorySink(sink: ((step: "undo" | "redo") => void) | null): void {
+    this.#historySink = sink;
+  }
+
   undo(): void {
+    if (this.#historySink) {
+      this.#historySink("undo");
+      return;
+    }
     if (this.#wasm?.undo()) {
       this.dirty = true;
       this.#sync();
@@ -1370,6 +1384,10 @@ class DocumentStore {
   }
 
   redo(): void {
+    if (this.#historySink) {
+      this.#historySink("redo");
+      return;
+    }
     if (this.#wasm?.redo()) {
       this.dirty = true;
       this.#sync();

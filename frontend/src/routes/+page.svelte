@@ -279,7 +279,7 @@
   {/if}
 
   <div class="body">
-    <!-- Navigate: what exists (layers · projects · files), as tabs. -->
+    <!-- Navigate: what exists (layers · files), as tabs. -->
     <SidePanel />
 
     <div class="center">

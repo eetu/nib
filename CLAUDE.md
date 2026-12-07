@@ -11,22 +11,26 @@ operation vocabulary + reducer, geometry, parse/serialize, snapping, undo histor
 — lives in a Rust crate (`core/`, `nib-core`) compiled to **WASM**. The SPA is the
 view + interaction layer over it: the `document` store is a thin facade that drives
 the WASM `Editor` with **ops** and mirrors its `state()` back into Svelte runes.
-One engine, so the *same* core runs native on a later backend. Today nib is still
-fully client-side: it reads/writes the user's own files via the File System Access
-API, and the **live demo** is a static build on **GitHub Pages**
-(`.github/workflows/pages.yaml` → https://eetu.github.io/nib/) with
-`fallback: index.html` (the family backend contract). A backend — persistence +
-realtime sync + an MCP tool surface, all running the same core — is a planned,
-*additive* track (see the roadmap); the SPA stays the editor, never a place logic
-migrates out of.
+One engine, so the *same* core runs native in the backend (`backend/`, `nib-backend`):
+documents as files in a folder + realtime sync + an MCP tool surface. It runs two ways —
+**deployed** (OIDC users, each with a folder) and **local** (`nib serve <dir>` on one of
+the user's own folders, which the `@anarkisti/nib` Vite plugin in `npm/` launches). The
+**live demo** stays the standalone editor, a static build on **GitHub Pages**
+(`.github/workflows/pages.yaml` → https://eetu.github.io/nib/) with `fallback:
+index.html` (the family backend contract), reading/writing the user's files via the File
+System Access API. The SPA stays the editor, never a place logic migrates out of.
 
 ## Layout
 
 ```
-core/             Rust nib-core engine → WASM (browser) + native (later backend):
+core/             Rust nib-core engine → WASM (browser) + native (backend):
                   model, ops + reducer, geometry, parse/serialize, snap, undo
+backend/          rust-axum nib-backend: files store, sessions, sync, MCP, OIDC;
+                  `nib-backend serve <dir>` is local mode
 frontend/         SvelteKit (Svelte 5 runes) + Vite SPA, adapter-static → dist/;
                   consumes core/pkg (wasm-pack output) via a link: dep
+npm/              @anarkisti/nib: Vite plugin + `nib` command + per-platform
+                  binary packages (platforms/*), published by release.yaml
 .claude/skills/   nib-design skill (glyph, wordmark, layout, voice)
 justfile          task runner (just dev / build / validate / test / test-e2e)
 ```
@@ -49,8 +53,8 @@ Per-area detail in `frontend/CLAUDE.md`.
   `SvgDocument` + structural `Tree` (nodes, geometry, styles, gradients, and every node's
   stable `uid`) is the authoritative model, serialized as **versioned JSON**
   (`Editor::toModel`/`loadModel`, `schemaVersion`). The backend persists + serves *this*
-  (SQLite `projects.model`; the `svg` column is a cached export), and a client **loads the
-  model** — it never re-parses SVG to sync. **SVG (and any future format) is import/export
+  (a sidecar beside each SVG file — see Phase C), and a client **loads the model** — it never
+  re-parses SVG to sync. **SVG (and any future format) is import/export
   only.** This is what makes co-editing correct: identity is shared, so ops (structural
   uid-ops included) replay on every client. Standalone/browser-only still round-trips SVG
   fine; the model just rides in localStorage. *(JSON now; a binary serde encoding or a CRDT
@@ -137,7 +141,7 @@ Per-area detail in `frontend/CLAUDE.md`.
   `openMenu(event, subject, items)` and none renders its own. The browser's menu is suppressed
   **app-wide** except in text fields — checked against the real target at the window, since an
   ancestor handler is how a number input silently loses paste. Canvas objects, nodes, LAYERS rows,
-  groups and project rows all answer; a verb that doesn't apply is **greyed with the reason**
+  groups and file rows all answer; a verb that doesn't apply is **greyed with the reason**
   rather than filtered out. There is deliberately **no scrim**: closing on a window-level
   pointerdown lets the click through, so right-clicking a second shape *moves* the menu to it.
   **One `Modal`** owns veil, focus, Escape, geometry and Enter-to-confirm (with the guard that a
@@ -401,7 +405,7 @@ Per-area detail in `frontend/CLAUDE.md`.
   `#clipboard`; pastes are `added` paths offset +10,+10), Delete removes the
   selected node or path, Esc returns to the select tool.
 - **The shell has three regions, by role** (halo-interaction's layout): **navigate** on the left
-  (`SidePanel` — layers · projects · files as *tabs*; they're all lists you go to, pick from and
+  (`SidePanel` — layers · files as *tabs*; they're all lists you go to, pick from and
   leave, and stacked they competed for one column), the **surface** in the middle, and the
   **subject** on the right (`Inspector` — properties of what's selected, the defaults a create
   tool is about to use, or — with nothing selected — the **document** itself: canvas origin/size
@@ -444,9 +448,20 @@ Per-area detail in `frontend/CLAUDE.md`.
 - Dev: `just dev` (or `cd frontend && yarn dev`) → http://localhost:5173.
 - Validate: `just validate` (typecheck + lint + format). Tests: `just test`
   (`cargo test` + vitest); `just test-e2e` (Playwright browser smoke on a built app).
-- **CI:** `ci.yaml` runs the core tests + validate + unit + e2e on every push/PR;
-  `pages.yaml` builds + deploys the demo (size-optimizing the `.wasm` when binaryen
-  installs). Both build the Rust core before the frontend.
+- **CI:** `ci.yaml` runs the core tests + validate + unit + e2e + the npm package's gate on every
+  push/PR, behind one `CI gate` job; `pages.yaml` builds + deploys the demo (size-optimizing the
+  `.wasm` when binaryen installs). Both build the Rust core before the frontend.
+- **Releasing** (the flow `../luoto` uses): `just release X.Y.Z` (from an up-to-date main) opens a
+  pull request from `release/X.Y.Z` with the version bumped everywhere it lives (Cargo workspace,
+  `frontend/package.json`, the npm packages) and `[Unreleased]` dated. CI's **Release check**
+  holds those to one untagged version; once the PR is ready and green, **Ship** squash-merges it,
+  tags `vX.Y.Z` and dispatches `release.yaml` (npm, then a GitHub release with the changelog
+  section as notes), `dockerimage.yaml` for the tag *and* for `main`, and `pages.yaml` — a merge
+  or tag made by Actions' own token triggers no workflow, so without those dispatches keel would
+  never see the release. A draft PR is neither checked nor shipped. npm publishes by **trusted
+  publishing** (OIDC, provenance; the repo is public): each package names `eetu/nib` +
+  `release.yaml` on npmjs.com. The five names were claimed with `0.0.0` placeholders, to be
+  deprecated once a real version is out.
 - Yarn is the repo-vendored release (no corepack); recipes invoke it via node.
 - **Pages deploy:** a project page lives under `/nib/`, so the Pages build sets
   `BASE_PATH=/nib` (→ `paths.base` in `svelte.config.js`); dev + any future
@@ -565,15 +580,30 @@ client-side pro pillars, all running on the core):
   half that was never the interesting half. What that adds to the 1.0 bar is **production-grade
   backend**, tracked in the Phase C section below.
 - **Phase C (additive, flag-gated): the backend co-editing track — mostly LANDED.** A
-  rust-axum backend (`backend/`) links the **same `nib-core` natively** and now persists
-  **projects** in **SQLite** (sqlx), owned by **real OIDC users** (kanidm in production).
-  **The op vocabulary the editor already runs on IS the surface**
-  (`moveNode` … `booleanOp` … `groupNodes`). What's live:
-  - **Persistence** (`db.rs`): `migrations/` (users, projects). The store of record is the
-    **native model JSON** (`projects.model`, migration `0002`; the `projects.svg` column is a
-    cached export). REST: `/api/me`, `/api/token/rotate`, `/api/projects` (list/create),
-    `/api/projects/{id}` (get → model+svg / put imports svg → model) — ownership-scoped,
-    validated through the parser.
+  rust-axum backend (`backend/`) links the **same `nib-core` natively**. **Documents are files**:
+  an SVG in a folder plus a sidecar holding the native model; SQLite (sqlx) holds only **users**
+  (real OIDC users, kanidm in production) and their tokens. **The op vocabulary the editor already
+  runs on IS the surface** (`moveNode` … `booleanOp` … `groupNodes`). What's live:
+  - **Files store** (`store.rs`). A document's identity is its **workspace-relative path**
+    (forward slashes, `.svg`). `Workspace::walk` confines every path: segments match directory
+    entries **byte-for-byte** (a case mismatch answers "did you mean" with the full corrected
+    path, rather than silently opening a second name for one file on a case-insensitive disk), no
+    symlinks, no dot-segments. The model lives in **`.nib/models/<path>.json`** =
+    `{schemaVersion, svgHash, projectId?, model}`: hash matches the SVG → load the model; mismatch
+    → **the SVG wins** (someone edited it outside nib), the stale sidecar is retired to
+    `.nib/trash` on the first write, and the open says so; an orphan sidecar whose hash matches a
+    moved file is adopted; a newer schema is refused rather than downgraded. **Opening writes
+    nothing.** Writes are atomic through `.nib/tmp`, SVG first then sidecar. Deleted and replaced
+    files go to `.nib/trash` (30 days); `.nib/.gitignore` keeps trash/tmp/lock out of git, so the
+    sidecars can be committed beside the files. `Files::{Local, PerUser}` is the tenancy seam:
+    deployed, each user gets `users/<sha256(sub)[..16]>` under `NIB_FILES` (default `files/` beside
+    the database, so it lands in the same snapshotted volume). REST: `/api/me`,
+    `/api/token/rotate`, `/api/files` (list/create), `/api/files/{*path}` (get → model+svg+
+    generation / `PUT` replaces from svg / `PATCH {to}` moves / `DELETE` trashes).
+  - **Migration from projects** (`export.rs`): the deployed server writes every remaining
+    `projects` row out as a file at boot (`slug` of its name, `-2` on collision, the row's id kept
+    in the sidecar as `projectId`), marking `exported_at` (migration 0008) so it happens once. The
+    table stays as the backup until it's dropped in a later release.
   - **Auth — one resolver, three credentials, and each surface picks which it accepts**
     (`auth.rs` `resolve` + `Tiers`; the OIDC dance in `login.rs`/`oidc.rs`/`config.rs`, ported
     from the sibling apps). A **signed `nib_session` cookie** (the browser) carries the OIDC
@@ -588,16 +618,26 @@ client-side pro pillars, all running on the core):
     (`OidcLazy`), which is what makes a fleet bootstrap safe: a client secret is issued by a
     *running* kanidm, and until it exists nib runs healthy with no OIDC and simply can't sign
     anyone in — rather than crash-looping on an issuer that isn't up yet.
-  - **Sessions** (`session.rs`): one authoritative in-memory `Editor` per open project (keyed by
-    id, shared registry), hydrated **from the model** (legacy svg-only rows import once). Every edit
-    funnels through `apply_ops` → `ensure_create_uid` (stamp a uid on create-ops that lack one) →
-    mutate → **broadcast ops** → persist model. All clients share the model (identical `uid`s), so
-    ops — structural uid-ops included — replay correctly; no snapshot resync.
-  - **MCP** (`mcp.rs`, `rmcp` 0.5) nested at **`/mcp`** (Streamable-HTTP): token-authed +
-    project-scoped. Tools: `list_projects`/`create_project`/`open_project`/`rename_project`/
-    **`delete_project`** (irreversible, so it's the one tool with a guard: the caller must pass the
-    project's current `name` alongside its `id` and they must match, which turns a hallucinated or
-    stale id into a loud error instead of a destroyed drawing), `get_document`
+  - **Sessions** (`session.rs`): one authoritative in-memory `Editor` per open file, keyed by
+    **absolute path** (so two routes to one file share one session), hydrated **from the sidecar
+    model**. Every edit funnels through `apply_ops` → `ensure_create_uid` (stamp a uid on create-ops
+    that lack one) → mutate → **broadcast ops** → schedule a write. All clients share the model
+    (identical `uid`s), so ops — structural uid-ops included — replay correctly; no snapshot
+    resync. The **writer is latest-wins**: a burst of ops is one write of the newest state, under
+    an io lock so a rename/delete/outside-change never interleaves with it. **Echo guard:** the
+    session remembers the hashes of what it wrote (a ring of 16); the watcher seeing a hash it
+    doesn't know is an **edit from outside, and the disk wins** — the session reloads from it,
+    nib's version goes to the trash, every client gets a reload + notice. Rename keeps the session
+    (clients get `moved`); delete closes it (clients get `gone` and keep a local copy). **Undo is
+    the file's**: a connected tab's ⌘Z sends `{history}` over the socket and the server steps the
+    shared history (→ reload), because an undo taken in one browser would leave its canvas and the
+    file disagreeing. The evictor drops a session only when nothing else holds it.
+  - **MCP** (`mcp.rs`, `rmcp` 0.5) nested at **`/mcp`** (Streamable-HTTP): token-authed (no
+    token in local mode) + scoped to the caller's folder, with one open file per MCP session. File
+    tools: `list_files`/`create_file`/`open_file`/**`write_file`** (a whole SVG; overwriting an
+    existing file needs `replace: true` and keeps the old version in the trash, since a
+    replacement resets undo)/`rename_file`/**`delete_file`** (to the trash). Acks name the folder
+    (`Files::describe`), so the model knows *where* it drew. Then `get_document`
     (a **cheap text outline** — one line per path: `#index`, name, bounds, fill/stroke),
     **`find`** (resolve a co-author's *name* — "the hand" — to candidate objects with #index +
     bounds so the LLM disambiguates "left or right?" instead of guessing), `get_svg`,
@@ -641,37 +681,60 @@ client-side pro pillars, all running on the core):
     when *not* to spend an expensive call, and mutations that return a **one-line ack** (never the
     whole doc) — so the LLM names + groups shapes into a labeled hierarchy and spends few tokens per
     step. Structural ops (group/boolean/reorder) renumber `#index`, so the acks say "call get_document".
-  - **C2 live sync** (`sync.rs`): `GET /ws/projects/{id}?token=…` — the browser + the LLM edit the
-    **same project live**; MCP `apply_op` broadcasts to the WS, and WS ops broadcast back
-    (echo-guarded by `clientId`).
+  - **C2 live sync** (`sync.rs`): `GET /ws/files/{*path}?token=…` — the browser + the LLM edit the
+    **same file live**; MCP `apply_op` broadcasts to the WS, and WS ops broadcast back
+    (echo-guarded by `clientId`). Resolving the path against the caller's folder is the access
+    check.
   - **Putting a drawing on the human's screen** (`tabs.rs`, `GET /ws/me`): every connected-mode
-    tab holds a per-user socket, so an MCP call can switch it to a project — "open the logo we just
-    made in nib". **`import_svg {svg, path}`** makes a project from a file the MCP client read off
-    its *own* disk (the backend can't: the file is on the client's machine), records the path as
-    `projects.origin` (migration 0007) so the project can be found again and written back with
-    `get_svg`, and shows it; **`show {id}`** switches the screen to any project. The switch is
-    immediate, since the human just asked for it, except that it waits out a drag and asks before
-    discarding an *unlinked* drawing's unsaved changes. A `show` no tab receives is held 10 minutes
-    for the next tab to load, because asking first and opening nib second is the natural order. A
-    second import of the same `path` is refused without `replace: true`: that project may carry
-    touch-ups the file doesn't. Both take a **`backdrop`** (`dark`/`light`/`#rrggbb`/`none`),
-    applied before the switch so the tab opens on it: showing a dark-theme logo on dark is what
-    lets the human and the LLM judge it on what it sits on.
+    tab holds a per-user socket, so an MCP call can switch it to a file — "open the logo we just
+    made in nib". **`show {path}`** switches the screen; the same socket carries `files` when the
+    folder changes, so the list stays current. The switch is immediate, since the human just asked
+    for it, except that it waits out a drag and asks before discarding an *unlinked* drawing's
+    unsaved changes. A `show` no tab receives is held 10 minutes for the next tab to load, because
+    asking first and opening nib second is the natural order. It takes a **`backdrop`**
+    (`dark`/`light`/`#rrggbb`/`none`), applied before the switch so the tab opens on it: showing a
+    dark-theme logo on dark is what lets the human and the LLM judge it on what it sits on.
+  - **Local mode** (`local.rs`, `nib-backend serve <dir> [--port] [--dist]`): one folder, one
+    implicit user, no sign-in — **reaching the loopback port is the credential**, so what can reach
+    it is the whole security question. It binds `127.0.0.1` only, and the `trust` middleware
+    refuses the two ways a web page could still get in: a **DNS name rebound** to 127.0.0.1
+    (`Host` must be loopback) and a **cross-origin request** from a page the browser has open
+    (`Origin` must equal `http://`+Host; `Sec-Fetch-Site: cross-site` refused). An MCP client
+    sends neither and passes. Users live in an in-memory SQLite. **One server per folder**:
+    `.nib/lock` is held with `File::try_lock`, and a second `serve` prints the holder's JSON line
+    with `reused: true` and exits — two servers would each see the other's writes as outside
+    edits. It asks for **port 3062** (so one `claude mcp add … nib-local` works in every project)
+    and falls back to an ephemeral port, naming whoever holds 3062 via its `/status`. **stdout is
+    one JSON line** (`url`, `mcp`, `port`, `root`, `reused`) for whatever launched it; logs go to
+    stderr. A `notify` watcher (250ms debounce) feeds `external_change` + the tab `files` signal.
+    SIGINT/SIGTERM/SIGHUP stop it, with a 2s grace before exit, since an open tab's socket never
+    ends on its own.
+ Plan + review: `~/.claude/plans/nib-vite-plugin.md`.\n  - **`@anarkisti/nib`** (`npm/`, the esbuild/biome pattern): a wrapper package (the Vite plugin
+    at `/vite`, a `nib` command, the connected-mode editor in `app/`) plus one package per
+    platform (`platforms/*`, `os`/`cpu`-gated optional deps) shipping the binary as `bin/nib`. The
+    plugin spawns `nib serve`, reads the JSON line, redirects `/__nib[?file=…]` to it and logs the
+    MCP URL; one nib per folder is shared across a Vite restart. Versions follow the Cargo
+    workspace (`yarn sync-version`); `release.yaml` builds the editor once, the four binaries
+    (darwin on macOS runners, linux-musl via cargo-zigbuild), smokes and publishes on a `v*` tag.
+    Gate: `just npm-smoke` (with `just npm-app` + `just npm-binary` first, it runs the real
+    binary).
   - **Frontend connected mode — LANDED (flagged):** build-flagged (`VITE_NIB_BACKEND`) so the
     **standalone / GitHub-Pages build ships zero backend code** and stays a pure local file editor;
-    when on, a projects list (open · new · **rename** by double-click or context menu · **delete**,
-    the LAYERS-row pattern) + `ProjectSync` (WS) + `DocumentStore.applyRemote` +
-    `AccountSettings` (who you're signed in as, your token with copy/rotate) make the co-editing
-    visible in the browser. Project CRUD is plain REST, **not** the op vocabulary — `PATCH`/`DELETE
-    /api/projects/{id}`, ownership-scoped in the SQL itself so a non-owner gets the same 404 as for
-    a project that doesn't exist; a delete also drops the in-memory session.
+    when on, the files tab (`FilesPanel`: open · new · **rename** by double-click or context menu ·
+    **delete** to the trash, the LAYERS-row pattern) + `FileSync` (WS) + `DocumentStore.applyRemote`
+    + `FileLink` (the header's "saved · local copy · down", which also reattaches on boot, honouring
+    `?file=`) + `AccountSettings` (who you're signed in as and your token — or, local, the folder
+    and the MCP URL) make the co-editing visible in the browser. File CRUD is plain REST, **not**
+    the op vocabulary. Clicking the file that's already open does nothing: reconnecting would drop
+    the socket that hears where the file goes next. Connected, the browser's own folder mode is
+    off (`workspace.foldersSupported`) — two lists of files under one name.
     **Ops describe edits *to* a document, so replacing the document wholesale is a separate
     event.** `editor.importDocument` (drop / open file / paste / source-drawer apply) announces it
     via a replace sink — the twin of `setSyncSink`; connected mode pushes the SVG to the open
-    project with `PUT`, then re-loads the server's model so node `uid`s stay shared, while a **New**
-    document detaches instead. `PUT /api/projects/{id}` updates the **live session**, not just the
-    row. Skipping any of this is how the canvas and the project silently diverge: sync stays
-    connected, later ops address nodes the backend never had, and the project ends up storing
+    file with `PUT`, then adopts the server's model so node `uid`s stay shared, while a **New**
+    document detaches instead. `PUT /api/files/{*path}` updates the **live session**, not just the
+    file. Skipping any of this is how the canvas and the file silently diverge: sync stays
+    connected, later ops address nodes the backend never had, and the file ends up holding
     something that matches neither side. Everything backend-side is reached through a **dynamic import behind
     the flag** — a static one would pull the client into the Pages bundle, so new connected-mode
     UI belongs in its own component, not inline in a shared one. A 401 on an `/api` path bounces
@@ -684,9 +747,9 @@ client-side pro pillars, all running on the core):
     `.github/workflows/dockerimage.yaml`. **`../keel`** deploys it (Pulumi-managed quadlets;
     successor to the deprecated pyinfra repo `../raspi`) as a **`houseApp` stamp** in
     `src/config/services.local.ts`: `ghcr.io/eetu/nib:main` on **port 3009**, `/var/lib/nib`
-    mounted at `/data` (so the nightly snapshot covers the SQLite file), a **256MB cap**
-    (measured ~60 — twice a plain app's, since it rasterizes for MCP and holds an `Editor` per
-    open project), and **`auth: "oidc"`**, which is the one thing that changes its networking:
+    mounted at `/data` (so the nightly snapshot covers the SQLite file and `files/` beside it), a
+    **256MB cap** (measured ~60 — twice a plain app's, since it rasterizes for MCP and holds an
+    `Editor` per open file), and **`auth: "oidc"`**, which is the one thing that changes its networking:
     an OIDC stamp shares the **host network namespace** rather than the internal bridge, because
     the login's back channel (discovery, token exchange, JWKS) is made by nib itself to kanidm's
     vhost, and a bridge address is in no route allowlist. Its `OIDC_*` are composed by keel from
@@ -714,10 +777,9 @@ client-side pro pillars, all running on the core):
   - **Production-grade hardening — partly LANDED.** With co-editing inside 1.0, the backend has
     to survive being the shared surface, not just work.
     - **Landed:** SQLite runs in **WAL** with a 5s `busy_timeout` (the default rollback journal
-      locks out readers for the whole write, so the human's `PUT`, the LLM's op and a page load
-      landing together produced `database is locked` under ordinary use, not under stress);
+      locks out readers for the whole write);
       `session::lock` **recovers a poisoned mutex** instead of unwrapping (one panic used to mark
-      the project's lock poisoned forever, making it unopenable by everyone for the life of the
+      the file's lock poisoned forever, making it unopenable by everyone for the life of the
       process); a **`CatchPanicLayer`** turns a handler panic into a 500 with a log line; the REST
       surface carries a **30s timeout and a 16MB body cap** — deliberately *not* global, since the
       WebSocket and MCP's Streamable-HTTP stream are long-lived by design and a global timeout
@@ -727,18 +789,19 @@ client-side pro pillars, all running on the core):
       (every client behind one VPN exit is one IP) and a request's cost is not its count —
       `/api/version` and a rasterize look identical to Traefik. So `render_document` clamps
       `width` to 128–1024 and `apply_ops` caps a batch at `MAX_BATCH_OPS`, since a batch holds the
-      project's lock for its whole run. A **generic req/s throttle stays an edge concern** —
+      file's lock for its whole run. A **generic req/s throttle stays an edge concern** —
       Traefik already fronts every entry with a `rateLimit` middleware available, nib binds
       loopback only (`127.0.0.1`, even under the host-network OIDC stamp), and its vhost is
       `internal-only`; enabling it is a keel change, not a nib one.
-    - **A replacement can't clobber one it never saw.** `projects.generation` counts whole-document
-      REPLACEMENTS, and `PUT` takes the caller's `If-Match`; stale → **409** naming the current
-      generation. Deliberately *not* a write counter: ops can't conflict (one authoritative session
-      applies them in order and broadcasts them, so every client converges), and bumping per op
-      would make a client stale the instant anyone drew, turning the guard into noise. The check is
-      **conditional in SQL**, so the read and the write aren't a window two importers can both
-      pass. No header = forced, which is what a deliberate overwrite looks like. The browser
-      refuses the import, reloads the project's current document and says so — it stays attached,
+    - **A replacement can't clobber one it never saw.** A session's **generation** (`BOOT-n`, in
+      memory — the boot prefix makes a restart invalidate every old one) changes on each
+      whole-document REPLACEMENT, and `PUT` takes the caller's `If-Match`; stale → **409** naming
+      the current generation. Deliberately *not* a write counter: ops can't conflict (one
+      authoritative session applies them in order and broadcasts them, so every client converges),
+      and bumping per op would make a client stale the instant anyone drew, turning the guard into
+      noise. The check and the replacement happen under the session lock, so two importers can't
+      both pass. No header = forced, which is what a deliberate overwrite looks like. The browser
+      refuses the import, reloads the file's current document and says so — it stays attached,
       because nothing was lost and the retry from the refreshed state succeeds.
     - **A bearer token is stored as a SHA-256 hash**, never in the clear. The lever that closes is
       the *backup*, not the break-in: `/var/lib/nib` is in the nightly snapshot, so every copy of

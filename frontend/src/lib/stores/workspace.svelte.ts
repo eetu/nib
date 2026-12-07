@@ -1,3 +1,4 @@
+import { BACKEND } from "$lib/backend/flag";
 import { askConfirm } from "$lib/confirm.svelte";
 import { loadState, saveState } from "$lib/persistence";
 import {
@@ -33,7 +34,9 @@ function errMessage(e: unknown): string {
  * active file at a time; `editor.dirty` tracks its unsaved state.
  */
 class Workspace {
-  readonly foldersSupported = supportsFolders();
+  // Connected, the folder is the server's (the files tab); a second, browser-side folder would be
+  // two lists of files under one name.
+  readonly foldersSupported = !BACKEND && supportsFolders();
   readonly filePickerSupported = supportsFilePicker();
 
   dirName = $state<string | null>(null);
@@ -71,7 +74,9 @@ class Workspace {
       this.#activeHandle = file;
       this.savesInPlace = true;
     }
-    const dir = await loadHandle<FileSystemDirectoryHandle>(ACTIVE_DIR);
+    const dir = this.foldersSupported
+      ? await loadHandle<FileSystemDirectoryHandle>(ACTIVE_DIR)
+      : null;
     if (dir && (await ensurePermission(dir, false))) {
       try {
         this.files = await listSvgFiles(dir);

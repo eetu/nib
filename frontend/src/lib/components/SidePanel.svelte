@@ -2,8 +2,7 @@
   /**
    * The NAVIGATOR — the left region, answering "what exists?".
    *
-   * Projects, the document's layers, and the open folder's files are all lists you go to, pick
-   * from, and leave. Stacked they competed for one column and pushed each other off a laptop
+   * The document's layers and the folder's files are lists you go to, pick from, and leave. Stacked they competed for one column and pushed each other off a laptop
    * screen; as tabs they cost one row of chrome and each gets the whole height. The family layout
    * puts this on the left and the Inspector — "what am I working on?" — on the right.
    *
@@ -20,7 +19,7 @@
   import FileList from "./FileList.svelte";
   import Layers from "./Layers.svelte";
 
-  type TabId = "layers" | "projects" | "files";
+  type TabId = "layers" | "files";
 
   const OPEN_KEY = "nib:navOpen";
   const TAB_KEY = "nib:navTab";
@@ -32,8 +31,8 @@
   const tabs = $derived(
     [
       { id: "layers" as const, label: "layers", show: true },
-      { id: "projects" as const, label: "projects", show: BACKEND },
-      { id: "files" as const, label: "files", show: workspace.files.length > 0 },
+      // Connected, the files are the server's folder; standalone, an open local folder's.
+      { id: "files" as const, label: "files", show: BACKEND || workspace.files.length > 0 },
     ].filter((t) => t.show),
   );
 
@@ -52,7 +51,7 @@
 
   // The count a tab can show without being opened — the cheap part of "what's in there".
   const counts = $derived<Partial<Record<TabId, number>>>({
-    files: workspace.files.length,
+    files: BACKEND ? undefined : workspace.files.length,
     layers: editor.doc?.paths.filter((p) => !p.deleted).length ?? 0,
   });
 </script>
@@ -99,13 +98,13 @@
     <div class="navbody">
       {#if active === "layers"}
         <Layers />
-      {:else if active === "files"}
-        <FileList />
-      {:else if active === "projects" && BACKEND}
+      {:else if active === "files" && BACKEND}
         <!-- Dynamically imported, so the standalone build ships none of the backend code. -->
-        {#await import("./BackendPanel.svelte") then M}
+        {#await import("./FilesPanel.svelte") then M}
           <M.default />
         {/await}
+      {:else if active === "files"}
+        <FileList />
       {/if}
     </div>
   </aside>

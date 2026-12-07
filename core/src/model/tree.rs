@@ -2623,17 +2623,91 @@ fn to_render(node: &Node) -> Option<RenderNode> {
             hidden,
             boolean_op,
             ..
-        } => Some(RenderNode::Element {
-            uid: uid.clone(),
-            tag: tag.clone(),
-            attrs: attrs.iter().cloned().collect(),
-            children: children.iter().filter_map(to_render).collect(),
-            hidden: *hidden,
-            boolean_op: boolean_op.clone(),
-        }),
+        } => {
+            if !renders_safely(tag, attrs) {
+                return None;
+            }
+            Some(RenderNode::Element {
+                uid: uid.clone(),
+                tag: tag.clone(),
+                attrs: attrs
+                    .iter()
+                    .filter(|(k, v)| is_safe_attr(k, v))
+                    .cloned()
+                    .collect(),
+                children: children.iter().filter_map(to_render).collect(),
+                hidden: *hidden,
+                boolean_op: boolean_op.clone(),
+            })
+        }
         Node::Text(s) => Some(RenderNode::Text { text: xml_text(s) }),
         Node::Comment(_) | Node::Other(_) => None,
     }
+}
+
+/// Elements the canvas never draws. The canvas turns the render tree into live DOM, where a
+/// `<script>` runs and a `<foreignObject>` can hold an iframe — so a document from anywhere (a
+/// cloned repo, a paste, a co-author's op) would run with the editor's own access to every file it
+/// can write. Only the drawing is withheld: the document keeps them, and export writes them back.
+const UNSAFE_TAGS: [&str; 7] = [
+    "script",
+    "foreignobject",
+    "iframe",
+    "embed",
+    "object",
+    "handler",
+    "listener",
+];
+
+fn local_name(name: &str) -> String {
+    name.rsplit(':').next().unwrap_or(name).to_ascii_lowercase()
+}
+
+/// Whether an element may be drawn at all: not an [`UNSAFE_TAGS`] element, and not an animation
+/// that sets a handler or a link — `<set attributeName="href" to="javascript:…">` brings back what
+/// the attribute filter took out.
+fn renders_safely(tag: &str, attrs: &[(String, String)]) -> bool {
+    let tag = local_name(tag);
+    if UNSAFE_TAGS.contains(&tag.as_str()) {
+        return false;
+    }
+    if matches!(
+        tag.as_str(),
+        "set" | "animate" | "animatemotion" | "animatetransform"
+    ) {
+        let target = attrs
+            .iter()
+            .find(|(k, _)| local_name(k) == "attributename")
+            .map(|(_, v)| local_name(v.trim()));
+        if target.is_some_and(|t| t.starts_with("on") || t == "href") {
+            return false;
+        }
+    }
+    true
+}
+
+/// Whether an attribute may reach the DOM: no event handler (`on*`), and no link that runs
+/// something (`javascript:`, `vbscript:`, a non-image `data:` document). The scheme is read the way
+/// a browser reads it, ignoring case and the whitespace and control characters it skips.
+pub fn is_safe_attr(key: &str, value: &str) -> bool {
+    let name = local_name(key);
+    if name.starts_with("on") {
+        return false;
+    }
+    if name == "href" {
+        let v: String = value
+            .chars()
+            .filter(|c| !c.is_ascii_whitespace() && !c.is_control())
+            .collect::<String>()
+            .to_ascii_lowercase();
+        if v.starts_with("javascript:")
+            || v.starts_with("vbscript:")
+            || (v.starts_with("data:") && !v.starts_with("data:image/"))
+        {
+            return false;
+        }
+    }
+    true
 }
 
 impl Node {
@@ -2923,6 +2997,32 @@ mod tests {
                 ("stroke-width".to_string(), "2".to_string())
             ]
         );
+    }
+
+    #[test]
+    fn the_render_tree_carries_nothing_that_runs() {
+        let src = r##"<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" viewBox="0 0 10 10" onload="alert(1)"><script>alert(2)</script><foreignObject><iframe src="x"/></foreignObject><a xlink:href=" JaVa&#10;script:alert(3)"><rect width="1" height="1" ONCLICK="alert(4)" fill="red"/></a><a href="#ok"><circle r="1"/></a><image href="data:text/html,x"/><image href="data:image/png;base64,AA=="/><set attributeName="href" to="javascript:alert(5)"/><animate attributeName="opacity" to="0"/></svg>"##;
+        let tree = parse_tree(src).unwrap();
+        let rendered = serde_json::to_string(&tree.render_children()).unwrap();
+        for gone in [
+            "alert(",
+            "onload",
+            "ONCLICK",
+            "iframe",
+            "\"script\"",
+            "data:text/html",
+        ] {
+            assert!(
+                !rendered.contains(gone),
+                "{gone} reached the canvas: {rendered}"
+            );
+        }
+        // What paints is untouched, and the safe links stay.
+        for kept in ["\"fill\":\"red\"", "#ok", "data:image/png", "\"opacity\""] {
+            assert!(rendered.contains(kept), "{kept} was dropped: {rendered}");
+        }
+        // The document still holds all of it: only the drawing is withheld.
+        assert!(serialize_tree(&tree).contains("<script>alert(2)</script>"));
     }
 
     #[test]

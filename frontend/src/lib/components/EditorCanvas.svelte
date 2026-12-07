@@ -1,6 +1,7 @@
 <script lang="ts">
   import { type MenuItem, openMenu } from "$lib/menu.svelte";
   import { pathToD } from "$lib/model/path";
+  import { safeAttrs } from "$lib/model/safe";
   import type { PathElement, Point, RenderNode, ViewBox } from "$lib/model/types";
   import { canvas } from "$lib/stores/canvas.svelte";
   import { editor } from "$lib/stores/document.svelte";
@@ -117,10 +118,10 @@
   // transform / clip-path / fill=url(#…) / …) minus geometry, then applies its `styleOverride` —
   // what keeps gradients, CSS classes, and transforms intact through the declarative render.
   function shapeAttrs(attrs: Record<string, string>, p: PathElement): Record<string, string> {
-    if (p.added) return { ...(p.attributes ?? {}) };
+    if (p.added) return safeAttrs(p.attributes ?? {});
     const out: Record<string, string> = {};
     for (const k in attrs) if (!GEOM_ATTRS.has(k)) out[k] = attrs[k];
-    return { ...out, ...(p.styleOverride ?? {}) };
+    return safeAttrs({ ...out, ...(p.styleOverride ?? {}) });
   }
 
   // Whether an editable shape node paints (skips deleted/hidden). Boolean-group operands never
@@ -938,7 +939,7 @@
              recomputed each sync via booleanResults so it tracks operand drags -->
         {@const r = booleanByUid.get(n.uid)}
         {#if r}
-          <path {...r.attributes} d={pathToD(r.subpaths)} />
+          <path {...safeAttrs(r.attributes)} d={pathToD(r.subpaths)} />
         {/if}
       {:else}
         {@const p = pathByUid.get(n.uid)}

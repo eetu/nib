@@ -1,10 +1,10 @@
-// Live project sync (connected mode). Opens a WebSocket to /ws/projects/{id}, streams the local
-// editor's committed ops to the backend, and applies remote ops (from another browser or the LLM)
-// back into the document — echo-guarded by a per-tab client id. Only imported behind `BACKEND`.
-// A `.svelte.ts` module so the reactive `$state` connection status compiles.
+// Live file sync (connected mode). Opens a WebSocket to /ws/files/{path}, streams the local
+// editor's committed ops to the backend (which writes them to the file), and applies remote ops
+// (from another browser or the LLM) back into the document — echo-guarded by a per-tab client id.
+// Only imported behind `BACKEND`. A `.svelte.ts` module so the reactive `$state` compiles.
 
 import { base } from "$app/paths";
-import { getProject, ProjectConflict, putProject } from "$lib/backend/client";
+import { FileConflict, type FileDoc, getFile, putFile } from "$lib/backend/client";
 import { askConfirm } from "$lib/confirm.svelte";
 import { loadState, removeState, saveState } from "$lib/persistence";
 import { canvas } from "$lib/stores/canvas.svelte";
@@ -14,17 +14,25 @@ import { workspace } from "$lib/stores/workspace.svelte";
 
 const CLIENT_ID = crypto.randomUUID();
 
-/** Which project this browser was editing — so a reload comes back to it instead of detaching. */
-const PROJECT_KEY = "project";
+/** Which file this browser was editing — so a reload comes back to it instead of detaching. */
+const FILE_KEY = "file";
 
-// `reload` marks a whole-document replacement (an import). Ops describe edits *to* a document, so
-// there's nothing to replay — the peer re-fetches instead.
-type SyncMsg = { clientId: string; ops: unknown[]; reload?: boolean };
+type SyncMsg = {
+  clientId: string;
+  ops?: unknown[];
+  /** The whole document was replaced (an import, an undo, an edit made outside nib): re-fetch. */
+  reload?: boolean;
+  /** The file was renamed to this path. */
+  moved?: string;
+  /** The file was deleted. */
+  gone?: boolean;
+  notice?: string;
+};
 
-/** What the per-user channel (`/ws/me`) says: an MCP call asking this tab to show a project. */
-type TabMsg = { type: "show"; id: number; name: string };
+/** What the per-user channel (`/ws/me`) says: show a file (an MCP call), or the listing changed. */
+type TabMsg = { type: "show"; path: string; name: string } | { type: "files" };
 
-/** `path` under `/ws/`, e.g. `projects/3` or `me`. */
+/** `path` under `/ws/`, e.g. `files/logos/mark.svg` or `me`. */
 function wsUrl(path: string): string {
   if (settings.backendUrl) {
     // Cross-origin: the session cookie won't ride along, so the token has to.
@@ -39,6 +47,14 @@ function wsUrl(path: string): string {
   return `${proto}//${location.host}${base}/ws/${path}`;
 }
 
+function filePath(path: string): string {
+  return path.split("/").map(encodeURIComponent).join("/");
+}
+
+function displayName(path: string): string {
+  return path.split("/").pop() ?? path;
+}
+
 /** Resolves once no gesture is in flight, so a document is never swapped out from under a drag. */
 function whenIdle(): Promise<void> {
   return new Promise((resolve) => {
@@ -50,11 +66,12 @@ function whenIdle(): Promise<void> {
 const TABS_RETRY_MIN = 1_000;
 const TABS_RETRY_MAX = 30_000;
 
-class ProjectSync {
+class FileSync {
   #ws: WebSocket | null = null;
   status = $state<"disconnected" | "connecting" | "connected">("disconnected");
-  projectId = $state<number | null>(null);
-  /** Surfaced by the projects panel — an import that couldn't reach the project must not be silent. */
+  /** The open file's path, or null when the canvas is a local copy. */
+  path = $state<string | null>(null);
+  /** Surfaced by the files panel — an import that couldn't reach the file must not be silent. */
   error = $state<string | null>(null);
 
   /**
@@ -64,19 +81,19 @@ class ProjectSync {
    * applies them in order and broadcasts them, so every client converges — counting them here
    * would make this stale the moment anyone drew anything and turn the guard into noise.
    */
-  #generation: number | null = null;
+  #generation: string | null = null;
 
-  /** Bumped when the project list changed under this tab (an MCP import), so the panel re-lists. */
+  /** Bumped when the file list changed under this tab, so the panel re-lists. */
   listVersion = $state(0);
   #tabs: WebSocket | null = null;
   #tabsRetry = TABS_RETRY_MIN;
-  /** The project the most recent `open` asked for. */
-  #opening: number | null = null;
+  /** The open in flight: the most recent request wins, and a repeat of it shares it. */
+  #inflight: { path: string; done: Promise<void> } | null = null;
 
   /**
    * Hold this tab's per-user channel (`/ws/me`) for the life of the page. It's how an MCP call
-   * puts a project on this screen: "open the logo we just made in nib" imports the file and
-   * switches every open tab to it. Reconnects with backoff, since the backend restarting must not
+   * puts a file on this screen ("open the logo we just made in nib"), and how a file appearing or
+   * vanishing reaches the list. Reconnects with backoff, since the backend restarting must not
    * leave a tab deaf to it for good.
    */
   listen(): void {
@@ -93,7 +110,8 @@ class ProjectSync {
       } catch {
         return;
       }
-      if (msg.type === "show") void this.#show(msg.id, msg.name);
+      if (msg.type === "show") void this.#show(msg.path, msg.name);
+      else if (msg.type === "files") this.listVersion++;
     });
     ws.addEventListener("close", () => {
       this.#tabs = null;
@@ -103,18 +121,18 @@ class ProjectSync {
   }
 
   /**
-   * Switch to the project an MCP call asked for. Immediate — the human asked for it, in words, a
+   * Switch to the file an MCP call asked for. Immediate — the human asked for it, in words, a
    * moment ago — except that it waits out a drag, and a local drawing with unsaved changes asks
-   * first: it isn't linked to a project, so nothing else holds those changes.
+   * first: it isn't a file, so nothing else holds those changes.
    */
-  async #show(id: number, name: string): Promise<void> {
+  async #show(path: string, name: string): Promise<void> {
     this.listVersion++;
     await whenIdle();
-    if (this.projectId === id && this.status === "connected") {
+    if (this.path === path && this.status === "connected") {
       workspace.notice = `“${name}” is on screen`;
       return;
     }
-    if (this.projectId === null && editor.dirty) {
+    if (this.path === null && editor.dirty) {
       const ok = await askConfirm({
         title: `open “${name}”?`,
         body: "your MCP session asked to show it; the unsaved changes in this drawing are discarded.",
@@ -124,72 +142,93 @@ class ProjectSync {
       if (!ok) return;
     }
     try {
-      await this.open(id);
+      await this.open(path);
       workspace.notice = `opened “${name}” for your MCP session`;
     } catch (e) {
       this.error = `couldn't open “${name}”: ${e instanceof Error ? e.message : String(e)}`;
     }
   }
 
-  /**
-   * Open a project: load the server's model, then attach.
-   *
-   * The model, not the SVG — it carries the node uids every client and the LLM address, so loading
-   * it is what keeps identity shared. (A project from before the model column has none; the
-   * backend migrates it on first open, so the svg fallback is a one-time path.)
-   */
-  async open(id: number): Promise<void> {
-    // The latest request wins: a `show` arriving while a reload restores the previous project
-    // must not be overwritten when the slower fetch lands.
-    this.#opening = id;
-    const p = await getProject(id);
-    if (this.#opening !== id) return;
-    if (p.model) editor.loadModel(JSON.parse(p.model), p.name);
-    else editor.load(p.svg, p.name);
-    this.#generation = p.generation;
-    this.connect(id);
+  /** Put a document fetched from the server on the canvas. Never through `importDocument`: this
+   *  came *from* the file, so announcing it as an import would push it straight back. */
+  #adopt(doc: FileDoc): void {
+    this.#generation = doc.generation;
+    editor.loadModel(JSON.parse(doc.model), displayName(doc.path));
+    if (doc.notice) workspace.notice = doc.notice;
   }
 
   /**
-   * Re-open whatever was being edited before the page reloaded.
+   * Open a file: load the server's model, then attach.
    *
-   * Without this, a reload left the canvas showing the project — restored from localStorage — with
-   * nothing attached to it. Every edit went nowhere, and the only cue was an unhighlighted row in
-   * a panel you might not have open. That's the same silent divergence an unsynced import used to
-   * cause, reached through a different door.
+   * The model, not the SVG — it carries the node uids every client and the LLM address, so loading
+   * it is what keeps identity shared.
+   */
+  open(path: string): Promise<void> {
+    // Clicking the file that's open isn't a reload: reconnecting would drop the socket that hears
+    // where the file goes next, so a rename right after the click would strand the canvas.
+    if (path === this.path && this.status !== "disconnected") return Promise.resolve();
+    if (this.#inflight?.path === path) return this.#inflight.done;
+    const done = this.#load(path).finally(() => {
+      if (this.#inflight?.done === done) this.#inflight = null;
+    });
+    this.#inflight = { path, done };
+    return done;
+  }
+
+  async #load(path: string): Promise<void> {
+    const doc = await getFile(path);
+    // The latest request wins: a `show` arriving while a reload restores the previous file must
+    // not be overwritten when the slower fetch lands.
+    if (this.#inflight?.path !== path) return;
+    this.#adopt(doc);
+    this.connect(doc.path);
+  }
+
+  /**
+   * Re-open whatever was being edited before the page reloaded — or the file the URL names
+   * (`?file=`, how the Vite plugin links straight to one).
    *
    * The server's copy wins, deliberately: it's what every other client and the LLM are working
    * from, and a local copy that drifted while detached is exactly what must not be pushed over it.
-   * Bounded by the caller's own project list, so a deleted or foreign id quietly does nothing.
+   * Bounded by the caller's own file list, so a deleted path quietly does nothing.
    */
-  async restore(known: readonly number[]): Promise<void> {
-    const id = loadState<number>(PROJECT_KEY);
-    if (id === null || !known.includes(id)) {
-      removeState(PROJECT_KEY);
+  async restore(known: readonly string[]): Promise<void> {
+    const url = new URL(location.href);
+    const asked = url.searchParams.get("file");
+    if (asked !== null) {
+      url.searchParams.delete("file");
+      history.replaceState(history.state, "", url);
+    }
+    const path = asked ?? loadState<string>(FILE_KEY);
+    if (path === null || !known.includes(path)) {
+      if (asked !== null) this.error = `no file named ${asked}`;
+      removeState(FILE_KEY);
       return;
     }
     try {
-      await this.open(id);
+      await this.open(path);
     } catch {
-      removeState(PROJECT_KEY); // gone, or unreachable — start detached rather than pretend
+      removeState(FILE_KEY); // gone, or unreachable — start detached rather than pretend
     }
   }
 
-  connect(id: number): void {
+  connect(path: string): void {
     this.disconnect();
-    this.projectId = id;
-    saveState(PROJECT_KEY, id);
+    this.path = path;
+    saveState(FILE_KEY, path);
     this.status = "connecting";
-    const ws = new WebSocket(wsUrl(`projects/${id}`));
+    const ws = new WebSocket(wsUrl(`files/${filePath(path)}`));
     this.#ws = ws;
 
     ws.addEventListener("open", () => {
       if (this.#ws !== ws) return;
       this.status = "connected";
-      // Stream each committed op-batch to the backend, which persists + broadcasts it.
-      editor.setSyncSink((ops) => this.#send(ops));
-      // …and catch whole-document swaps, which ops can't carry.
+      // Stream each committed op-batch to the backend, which writes + broadcasts it.
+      editor.setSyncSink((ops) => this.#send({ clientId: CLIENT_ID, ops }));
+      // …catch whole-document swaps, which ops can't carry…
       editor.setReplaceSink((r) => void this.#onReplace(r));
+      // …and step the file's history on the server, where every client shares it.
+      editor.setHistorySink((step) => this.#send({ clientId: CLIENT_ID, history: step }));
     });
     ws.addEventListener("message", (e) => {
       let msg: SyncMsg;
@@ -198,89 +237,115 @@ class ProjectSync {
       } catch {
         return;
       }
+      if (msg.notice) workspace.notice = msg.notice;
+      if (msg.gone) {
+        this.#gone(this.path ?? path); // `path` is the name it was opened under; it may have moved
+        return;
+      }
+      if (msg.moved) {
+        this.#moved(msg.moved);
+        return;
+      }
       if (msg.reload) {
         void this.#reload();
         return;
       }
-      if (msg.clientId === CLIENT_ID) return; // our own echo
+      if (msg.clientId === CLIENT_ID || !msg.ops?.length) return; // our own echo
       editor.applyRemote(msg.ops);
     });
     const drop = () => {
       if (this.#ws === ws) {
         this.status = "disconnected";
-        editor.setSyncSink(null);
-        editor.setReplaceSink(null);
+        this.#unhook();
       }
     };
     ws.addEventListener("close", drop);
     ws.addEventListener("error", drop);
   }
 
-  /** The document was replaced wholesale while a project was open. */
+  /** The file was renamed (here, in another tab, or by the LLM): follow it. The socket stays —
+   *  the server keys the session by the file, not by the name it was opened under. */
+  #moved(to: string): void {
+    this.path = to;
+    saveState(FILE_KEY, to);
+    editor.fileName = displayName(to);
+    this.listVersion++;
+  }
+
+  /** The file was deleted. Keep the drawing on screen as a local copy rather than blanking it. */
+  #gone(path: string): void {
+    this.disconnect();
+    this.listVersion++;
+    workspace.notice = `${path} was deleted — what's on screen is now a local copy`;
+  }
+
+  /** The document was replaced wholesale while a file was open. */
   async #onReplace(r: DocumentReplacement): Promise<void> {
-    const id = this.projectId;
-    if (id === null) return;
-    // Starting a blank document means you've left the project behind — detaching is what stops
-    // subsequent edits streaming into a project that no longer matches the canvas.
+    const path = this.path;
+    if (path === null) return;
+    // Starting a blank document means you've left the file behind — detaching is what stops
+    // subsequent edits streaming into a file that no longer matches the canvas.
     if (r.kind === "new") {
       this.disconnect();
       return;
     }
     try {
-      await putProject(id, r.svg, this.#generation ?? undefined);
       // Adopt the server's parse: it mints the node uids every client (and the LLM) addresses, so
-      // re-loading its model is what keeps identity shared. Skipping this is how ops start
-      // referring to nodes the backend has never heard of.
-      await this.#reload();
+      // loading its model is what keeps identity shared. Skipping this is how ops start referring
+      // to nodes the backend has never heard of.
+      const doc = await putFile(path, r.svg, this.#generation ?? undefined);
+      if (this.path === path) this.#adopt(doc);
       this.error = null;
     } catch (e) {
-      if (e instanceof ProjectConflict) {
+      if (e instanceof FileConflict) {
         // Someone else replaced the document. The import is refused rather than landing on top of
-        // work this client never saw — so stay attached, put the project's current document back
-        // on the canvas, and say what happened. Detaching here would be the harsher answer to the
+        // work this client never saw — so stay attached, put the file's current document back on
+        // the canvas, and say what happened. Detaching here would be the harsher answer to the
         // safer failure: nothing was lost, and the next import from the refreshed state succeeds.
-        this.error = `${e.message}. The canvas has been put back to the project's current document; import again if you still want to replace it.`;
+        this.error = `${e.message}. The canvas has been put back to the file's current document; import again if you still want to replace it.`;
         await this.#reload().catch(() => {});
         return;
       }
-      // Anything else means the project did NOT receive the import, so the canvas and the project
-      // have diverged — stop streaming edits into it.
-      this.error = `import into project failed: ${e instanceof Error ? e.message : String(e)}`;
+      // Anything else means the file did NOT receive the import, so the canvas and the file have
+      // diverged — stop streaming edits into it.
+      this.error = `import into ${path} failed: ${e instanceof Error ? e.message : String(e)}`;
       this.disconnect();
     }
   }
 
-  /** Re-fetch the open project and load its model (after an import, here or from a peer). */
+  /** Re-fetch the open file and load its model (after an import, an undo, an outside edit). */
   async #reload(): Promise<void> {
-    const id = this.projectId;
-    if (id === null) return;
-    const p = await getProject(id);
-    if (this.projectId !== id) return; // switched projects mid-flight
-    this.#generation = p.generation;
-    // Loaded through `load`/`loadModel`, never `importDocument` — this came *from* the project, so
-    // announcing it as an import would push it straight back.
-    if (p.model) editor.loadModel(JSON.parse(p.model), p.name);
-    else editor.load(p.svg, p.name);
+    const path = this.path;
+    if (path === null) return;
+    await whenIdle();
+    const doc = await getFile(path);
+    if (this.path === path) this.#adopt(doc);
   }
 
-  #send(ops: unknown[]): void {
-    if (this.#ws?.readyState === WebSocket.OPEN) {
-      this.#ws.send(JSON.stringify({ clientId: CLIENT_ID, ops }));
-    }
+  #send(msg: { clientId: string; ops?: unknown[]; history?: "undo" | "redo" }): void {
+    if (this.#ws?.readyState !== WebSocket.OPEN) return;
+    this.#ws.send(JSON.stringify(msg));
+    // The server writes what it receives to the file, so nothing here is unsaved any more.
+    editor.dirty = false;
+  }
+
+  #unhook(): void {
+    editor.setSyncSink(null);
+    editor.setReplaceSink(null);
+    editor.setHistorySink(null);
   }
 
   disconnect(): void {
     this.#generation = null;
-    editor.setSyncSink(null);
-    editor.setReplaceSink(null);
+    this.#unhook();
     this.#ws?.close();
     this.#ws = null;
-    this.projectId = null;
+    this.path = null;
     this.status = "disconnected";
-    // Forget it too: New detaches on purpose, and a reload that re-opened the project you had
-    // just left would undo that decision for you.
-    removeState(PROJECT_KEY);
+    // Forget it too: New detaches on purpose, and a reload that re-opened the file you had just
+    // left would undo that decision for you.
+    removeState(FILE_KEY);
   }
 }
 
-export const sync = new ProjectSync();
+export const sync = new FileSync();

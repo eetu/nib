@@ -3,7 +3,7 @@ name = "nib-core"
 version.workspace = true
 edition = "2024"
 description = "nib's document/geometry/op engine — compiles to WASM (browser) and native (backend + tests)."
-license = "MIT"
+license.workspace = true
 publish = false
 
 [lib]

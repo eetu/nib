@@ -32,7 +32,7 @@ const BLANK_SVG: &str =
 
 /// The native document-model format version — bump when the persisted JSON shape changes so a
 /// loader can migrate older blobs.
-const SCHEMA_VERSION: u32 = 1;
+pub const SCHEMA_VERSION: u32 = 1;
 
 /// The native document model — nib's **single source of truth**, persisted + transmitted as JSON.
 /// It carries the `SvgDocument` (paths, gradients, source) **plus** its structural `tree` (which is

@@ -1,0 +1,263 @@
+name: Release
+
+# Publish @anarkisti/nib (npm/) and its four platform packages (npm/platforms/*) to the public npm
+# registry, then a GitHub release with the version's CHANGELOG section as its notes: the editor is
+# built once, nib-backend once per platform, and the platform packages are published before the
+# wrapper that depends on them.
+#
+# Started on a v* tag: by CI's Ship job, which merges a release pull request, tags it and
+# dispatches this (a tag its token pushes starts no workflow), or by pushing a tag by hand.
+#
+# Tokenless: npm trusted publishing (OIDC) with provenance, no NPM_TOKEN. Each of the five
+# packages needs a trusted publisher on npmjs.com (repo eetu/nib, workflow release.yaml), and each
+# package's FIRST publish is by hand, since a trusted publisher can only be set on a package that
+# exists.
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    outputs:
+      notes: ${{ steps.notes.outputs.notes }}
+    steps:
+      - name: Run on a v* tag
+        run: |
+          case "$GITHUB_REF" in refs/tags/v*) ;; *) echo "run on a v* tag, not $GITHUB_REF"; exit 1 ;; esac
+
+      - name: Checkout
+        uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7
+        with:
+          fetch-depth: 0 # full history (+ origin/main) so the tag-on-main check works
+
+      - name: Install Node.js
+        uses: actions/setup-node@48b55a011bda9f5d6aeb4c2d9c7362e8dae4041e # v6
+        with:
+          node-version-file: npm/.node-version
+
+      - name: Verify the tag is on main
+        run: git merge-base --is-ancestor "$GITHUB_SHA" origin/main
+
+      - name: Verify the tag matches the package version
+        run: |
+          v="v$(node -p "require('./npm/package.json').version")"
+          if [ "$v" != "$GITHUB_REF_NAME" ]; then
+            echo "@anarkisti/nib is $v but the tag is $GITHUB_REF_NAME"
+            exit 1
+          fi
+
+      # The binary reports the Cargo workspace version, so every package must carry the same one.
+      - name: Verify every package is at the Cargo workspace version
+        run: node npm/scripts/sync-version.mjs --check
+
+      # `## [X.Y.Z] - date` up to the next `## ` heading or the link references at the end (a
+      # prerelease uses its base version's).
+      - name: The version's changelog section
+        id: notes
+        run: |
+          base="${GITHUB_REF_NAME#v}"; base="${base%%-*}"
+          notes=$(awk -v v="[$base]" '$1 == "##" && $2 == v {on = 1; next}
+            on && (/^## / || /^\[[^]]+\]: /) {exit} on' CHANGELOG.md)
+          test -n "$notes" || { echo "CHANGELOG.md has no ## [$base] section"; exit 1; }
+          { echo "notes<<NIB_NOTES"; echo "$notes"; echo "NIB_NOTES"; } >> "$GITHUB_OUTPUT"
+
+  editor:
+    needs: check
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7
+
+      - name: Add wasm target
+        run: rustup target add wasm32-unknown-unknown
+
+      - name: Install wasm-pack
+        run: cargo install wasm-pack --locked
+
+      - name: Install binaryen (wasm size pass)
+        run: sudo apt-get update && sudo apt-get install -y binaryen
+        continue-on-error: true
+
+      # As pages.yaml: the module's own feature set, never --all-features (browsers reject the GC
+      # type encoding that allows), and the unoptimized .wasm if wasm-opt is missing or fails.
+      - name: Build the Rust core → WASM (+ size-optimize)
+        run: |
+          wasm-pack build core --target web
+          if command -v wasm-opt >/dev/null 2>&1; then
+            cp core/pkg/nib_core_bg.wasm /tmp/nib_core_unopt.wasm
+            if ! wasm-opt -Oz \
+                --enable-bulk-memory --enable-bulk-memory-opt --enable-mutable-globals \
+                --enable-sign-ext --enable-nontrapping-float-to-int \
+                core/pkg/nib_core_bg.wasm -o core/pkg/nib_core_bg.wasm; then
+              echo "wasm-opt failed — reverting to the cargo-optimized .wasm"
+              cp /tmp/nib_core_unopt.wasm core/pkg/nib_core_bg.wasm
+            fi
+          else
+            echo "wasm-opt (binaryen) not found — shipping the cargo-optimized .wasm"
+          fi
+
+      - name: Install Node.js
+        uses: actions/setup-node@48b55a011bda9f5d6aeb4c2d9c7362e8dae4041e # v6
+        with:
+          node-version-file: frontend/.node-version
+
+      # Connected mode on, BASE_PATH unset: nib serves the editor at the root of its own origin.
+      - name: Build the editor
+        working-directory: frontend
+        env:
+          VITE_NIB_BACKEND: "1"
+        run: |
+          node .yarn/releases/yarn-*.cjs install --immutable
+          node .yarn/releases/yarn-*.cjs build
+
+      - name: Upload the editor
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: editor
+          path: frontend/dist
+          if-no-files-found: error
+
+  binary:
+    needs: check
+    strategy:
+      matrix:
+        include:
+          - { platform: darwin-arm64, target: aarch64-apple-darwin, os: macos-latest }
+          - { platform: darwin-x64, target: x86_64-apple-darwin, os: macos-latest }
+          # Static musl, so one binary runs on any distribution, glibc or not. Zig is the C
+          # cross-compiler for the bundled SQLite and ring; rustls means no OpenSSL to link.
+          - { platform: linux-x64, target: x86_64-unknown-linux-musl, os: ubuntu-latest, zig: true }
+          - { platform: linux-arm64, target: aarch64-unknown-linux-musl, os: ubuntu-latest, zig: true }
+    runs-on: ${{ matrix.os }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7
+
+      - name: Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+
+      - name: Cache cargo
+        uses: Swatinem/rust-cache@e18b497796c12c097a38f9edb9d0641fb99eee32 # v2
+        with:
+          key: ${{ matrix.target }}
+
+      - name: Install Zig
+        if: matrix.zig
+        uses: mlugg/setup-zig@d1434d08867e3ee9daa34448df10607b98908d29 # v2.2.1
+        with:
+          version: 0.14.1
+
+      - name: Install cargo-zigbuild
+        if: matrix.zig
+        run: cargo install cargo-zigbuild --locked
+
+      - name: Build nib-backend
+        run: >
+          cargo ${{ matrix.zig && 'zigbuild' || 'build' }} --release --locked
+          -p nib-backend --target ${{ matrix.target }}
+
+      - name: Stage the binary
+        run: mkdir -p out && cp "target/${{ matrix.target }}/release/nib-backend" out/nib
+
+      - name: Upload the binary
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: nib-${{ matrix.platform }}
+          path: out/nib
+          if-no-files-found: error
+
+  publish:
+    needs: [editor, binary]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write # the OIDC token npm exchanges for a short-lived publish credential
+    defaults:
+      run:
+        working-directory: npm
+    steps:
+      - name: Checkout
+        uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7
+
+      - name: Install Node.js
+        uses: actions/setup-node@48b55a011bda9f5d6aeb4c2d9c7362e8dae4041e # v6
+        with:
+          node-version-file: npm/.node-version
+
+      - name: Download the editor
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: editor
+          path: npm/app
+
+      - name: Download the binaries
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: nib-*
+          path: npm/binaries
+
+      # Artifacts drop the executable bit; the platform packages ship it (publishConfig.executableFiles).
+      - name: Place the binaries
+        run: |
+          for dir in platforms/*/; do
+            p="$(basename "$dir")"
+            install -D -m 755 "binaries/nib-$p/nib" "${dir}bin/nib"
+          done
+          file platforms/*/bin/nib
+
+      # npm ships a package's own LICENSE whatever `files` says; each package is a folder below it.
+      - name: Place the license
+        run: for dir in ./ platforms/*/; do cp ../LICENSE "$dir"; done
+
+      # The smoke runs this runner's linux-x64 binary for real, through the plugin.
+      - name: Validate & smoke
+        run: |
+          yarn() { node .yarn/releases/yarn-*.cjs "$@"; }
+          yarn install --immutable
+          yarn validate
+          yarn smoke
+
+      - name: Publish
+        run: |
+          yarn() { node .yarn/releases/yarn-*.cjs "$@"; }
+          VERSION="$(node -p "require('./package.json').version")"
+          # npm dist-tag: prereleases (0.2.0-rc.1) → `rc`, finals → `latest`.
+          if [[ "$VERSION" == *-* ]]; then TAG=rc; else TAG=latest; fi
+          # Platform packages first, so the wrapper never names a version that isn't there yet.
+          # Reruns are idempotent: republishing a version is a hard 403.
+          for dir in platforms/*/ ./; do
+            name="$(node -p "require('./${dir}package.json').name")"
+            if npm view "$name@$VERSION" version >/dev/null 2>&1; then
+              echo "$name@$VERSION already published — skipping"
+              continue
+            fi
+            yarn workspace "$name" pack --out "$RUNNER_TEMP/pkg.tgz"
+            npm publish "$RUNNER_TEMP/pkg.tgz" --access public --provenance --tag "$TAG"
+          done
+
+  github-release:
+    name: GitHub release
+    needs: [check, publish]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      NOTES: ${{ needs.check.outputs.notes }}
+    steps:
+      - name: Create release
+        run: |
+          if gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1; then
+            echo "$GITHUB_REF_NAME is released already"; exit 0
+          fi
+          pre=""; case "$GITHUB_REF_NAME" in *-*) pre="--prerelease" ;; esac
+          gh release create "$GITHUB_REF_NAME" --verify-tag --title "$GITHUB_REF_NAME" \
+            --notes "$NOTES" $pre

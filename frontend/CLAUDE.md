@@ -23,8 +23,11 @@ src/lib/canvas/     gesture statechart (XState) — idle / panning / dragging
 src/lib/tools/      pluggable editing tools + hit-testing (select / pen / circle / add / delete)
 src/lib/workspace/  File System Access API wrappers + fallbacks
 src/lib/stores/     rune stores: document (a facade over the WASM Editor), viewport, tool, workspace, interaction, settings (theme + interface level)
+src/lib/backend/    connected mode only (VITE_NIB_BACKEND), reached by dynamic import: the
+                    REST client, FileSync (the open file's socket + the tab channel), account
 src/lib/components/ EditorCanvas, Overlay, ToolRail, SidePanel (the left navigator: layers ·
-                    projects · files, as tabs), Layers, Inspector (the right subject panel),
+                    files, as tabs; FilesPanel/FileLink when connected), Layers, Inspector (the
+                    right subject panel),
                     ColorInput, PaintInput, Switch, TopBar, SourceView, FileList,
                     ImportDialog, SettingsDialog, Wordmark
 src/routes/         +layout (tokens + global control base), +page (composition root)

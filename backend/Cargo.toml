@@ -3,6 +3,7 @@ name = "nib-backend"
 version.workspace = true
 edition = "2024"
 description = "nib's rust-axum backend (Phase C): serves the SPA + owns the .svg files, links nib-core natively."
+license.workspace = true
 publish = false
 
 [dependencies]
@@ -37,10 +38,14 @@ thiserror = "2"
 url = "2"
 hex = "0.4"
 rand = "0.9"
-time = "0.3"
+time = { version = "0.3", features = ["formatting"] }
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 sha2 = "0.11.0"
+# `nib serve <dir>`: watch the folder so an edit made outside nib reaches the open tab (notify
+# itself comes re-exported from the debouncer, so the two can't drift apart).
+notify-debouncer-full = "0.8.0"
+clap = { version = "4.6.10", features = ["derive"] }
 
 [dev-dependencies]
 # Drives the router directly (`ServiceExt::oneshot`) so auth is tested at the HTTP layer.

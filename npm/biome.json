@@ -1,0 +1,7 @@
+{
+  "$schema": "./node_modules/@biomejs/biome/configuration_schema.json",
+  "extends": ["@anarkisti/biome-config"],
+  "files": {
+    "includes": ["**", "!node_modules", "!.yarn", "!dist", "!app", "!platforms/*/bin"]
+  }
+}

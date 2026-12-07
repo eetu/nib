@@ -6,13 +6,21 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
-Three tracks since 0.1.0: the editor grew the last of its 1.0 tools, the MCP surface grew from
-"place shapes" into something you can actually draw with, and the interface was rearranged to the
-shape the whole family is meant to share. The MCP surface is the one still moving — see the note at
+Four tracks since 0.1.0: documents became files in a folder (and nib can run on one of yours), the
+editor grew the last of its 1.0 tools, the MCP surface grew from "place shapes" into something you
+can actually draw with, and the interface was rearranged to the shape the whole family is meant to
+share. The MCP surface is the one still moving — see the note at
 the end.
 
 ### Added
 
+- **`nib serve <dir>`** runs nib on a folder of SVGs on your machine: edits are written to the files
+  as you make them, an edit made on disk reloads the canvas, and its MCP server needs no token,
+  since only this machine can reach it.
+- **`@anarkisti/nib`**, a Vite plugin that starts `nib serve` with the dev server (`/__nib` opens
+  it), plus a `nib` command, with native binaries for macOS and Linux.
+- **MCP file tools:** `list_files`, `create_file`, `open_file`, `write_file`, `rename_file` and
+  `delete_file`. Replacing or deleting a file keeps the old version in `.nib/trash` for 30 days.
 - **Text converts to outlines.** A label carries no anchor geometry, so it can't be node-edited,
   boolean'd or offset, and it renders wrong wherever the font is missing. `TextToPath` replaces the
   `<text>` **in place, keeping its uid**, with a `<path>` of its shaped glyphs. Shaping is in the
@@ -73,16 +81,22 @@ the end.
   - `get_document` reports a **rotated shape's own size and angle** beside its document-axis box —
     a 57×74 frame tilted 26° reads 84×92 on the page, which is nobody's idea of its size — and its
     bounds now include control handles, or an arc drawn from two anchors reports height 0.
-- **"Open the logo we just made in nib."** MCP `import_svg` turns a file the client read off its own
-  disk into a project, remembering the path so it can be found again and written back. `show`
-  switches the human's open tab to any project, and if no tab is open yet, the next one to load
-  within 10 minutes picks it up.
+- **"Open the logo we just made in nib."** MCP `show` switches the human's open tab to a file, on
+  the backdrop it's meant to be seen on; if no tab is open yet, the next one to load within 10
+  minutes picks it up.
 - **A document carries its backdrop.** Choose transparent, light or dark (or any hex, through MCP)
   from the header. It's saved and synced with the document, so a dark logo opens on dark for
   everyone, and `render_document` composites on it. It is never written to the SVG.
 
 ### Changed
 
+- **Documents are files.** A document is an SVG in a folder, plus a sidecar in `.nib/models/` for
+  what SVG can't hold (stable ids, live booleans, the backdrop). The deployed server gives each
+  user a folder and writes their existing projects out as files once, at first boot. The projects
+  panel became the files tab: open, new, rename, and delete to `.nib/trash`.
+- **An edit made outside nib wins.** The canvas reloads with it, and nib's version goes to the trash.
+- **Undo in a connected tab steps the file's own history**, shared with every other tab and the MCP
+  co-author, so the canvas and the file can't end up disagreeing.
 - The canvas background setting is gone from Settings: the header backdrop switcher sets it for
   each document instead.
 
@@ -101,8 +115,8 @@ the end.
   against a real one. Same-origin the browser needs no token at all (live sync authenticates by
   session cookie); the cross-origin dev split does, so Settings gained a field for it.
 - **The window is laid out by role now** — navigate · surface · subject · tools, left to right —
-  which is the arrangement the family skill describes and nib is the first to implement. Layers,
-  projects and files became **tabs** in a left-hand navigator (they're all lists you go to, pick
+  which is the arrangement the family skill describes and nib is the first to implement. Layers
+  and files became **tabs** in a left-hand navigator (they're all lists you go to, pick
   from and leave; stacked they competed for one column, where thirty files could push the object
   tree off a laptop). The Inspector kept the right, answering "what am I working on?". And the tool
   rail moved beside it: a rail on the far side of the canvas from the options it produces is two
@@ -167,7 +181,6 @@ the end.
   in: the button beside `stroke` takes a stroke colour, and lights while it's armed. The `i`
   shortcut still works and still means fill. Making room meant dropping the empty 50px label column
   the value row opened with — 56px of a 232px panel — so the hex field is wider than it was before.
-- **The projects panel closes to a rail** (it keeps the sync status visible, and remembers).
 - The container image is built only on PRs that touch it, as the workflow comment already claimed.
 
 ### Fixed
@@ -177,25 +190,20 @@ the end.
   typed `&` exports as valid XML.
 - Canonical export no longer re-indents a label made only of `<tspan>`s, which put visible spaces
   between its runs.
-- **Concurrent co-editing hit `database is locked`.** SQLite's default rollback journal excludes
-  readers for the duration of a write, so the human's `PUT`, the LLM's op and a page load landing
-  together failed under ordinary use rather than under load. WAL lets readers run alongside the
-  writer, and a 5s `busy_timeout` makes the one remaining case — two writers — wait its turn.
-- **One panic made a project permanently unopenable.** A `std::sync::Mutex` stays poisoned for the
-  life of the process, so a single `lock().unwrap()` turned one bad op into that project being
+- **One panic made a document permanently unopenable.** A `std::sync::Mutex` stays poisoned for
+  the life of the process, so a single `lock().unwrap()` turned one bad op into that document being
   dead for every user until a restart. Locks now recover the guard: what's behind it is a document
   model, where the worst a half-finished mutation leaves is an edit the next op overwrites and
   undo can take back. A `CatchPanicLayer` turns the panic itself into a 500 with a log line.
 - **Two imports racing silently lost one.** `PUT` was last-write-wins, so a client importing over
-  a project someone else had re-imported while it sat idle overwrote work it never saw. Projects
-  now carry a **generation** — a count of whole-document replacements — and `PUT` takes it as
-  `If-Match`, answering **409** when the project has moved on. Not a write counter: ops can't
-  conflict, since one authoritative session applies them in order and broadcasts them, and
-  counting them would make a client stale the moment anyone drew anything. The check is
-  conditional in SQL, so the read and the write aren't a window two importers can both pass. The
-  browser puts the project's current document back on the canvas and says what happened, staying
-  attached — nothing was lost, and importing again from there succeeds.
-- **An MCP batch was unbounded.** `apply_ops` holds the project's lock for the whole batch, so an
+  a document someone else had replaced while it sat idle overwrote work it never saw. `PUT` now
+  takes the **generation** it read — a count of whole-document replacements — as `If-Match`, and
+  answers **409** when the file has moved on. Not a write counter: ops can't conflict, since one
+  authoritative session applies them in order and broadcasts them, and counting them would make a
+  client stale the moment anyone drew anything. The browser puts the file's current document back
+  on the canvas and says what happened, staying attached — nothing was lost, and importing again
+  from there succeeds.
+- **An MCP batch was unbounded.** `apply_ops` holds the document's lock for the whole batch, so an
   oversized one stalls the co-editing session and grows the model past the container's cap — from
   a caller that only has to be confused, not hostile. Capped at 500, with an error that says to
   split it. This is the half of rate limiting an edge proxy can't do: it counts requests per
@@ -216,10 +224,10 @@ the end.
   way it could remove a label, image or `<use>` either, for the same reason; a label with no id
   answers to its own words, the way `outline_text` already addresses one.
 - **A reload left connected mode attached to nothing.** The canvas came back — the document
-  rehydrates from localStorage — but the project didn't, so every edit went nowhere and the only
+  rehydrates from localStorage — but the file didn't, so every edit went nowhere and the only
   cue was an unhighlighted row in a panel you might never open. The reattach lived inside that
-  panel, which is why it was silent: it only ran if you happened to be on the projects tab. It now
-  boots with the header, and the header says which of the three states you're in ("synced" ·
+  panel, which is why it was silent: it only ran if you happened to be on its tab. It now
+  boots with the header, and the header says which of the three states you're in ("saved" ·
   "local copy" · the connection being down), because if silence meant "fine" it would also mean
   "this didn't render". On restore the **server's copy wins**: it's what every other client and
   the LLM are working from, and a local copy that drifted while detached is exactly what must not
@@ -254,7 +262,7 @@ the end.
   ended the line being coloured and dropped you on the select tool. A momentary tool is now
   *borrowed*: the host is suspended and handed back, the UI keeps describing the host, and Escape
   releases the interlude above the host's own rung.
-- **An MCP group's uid was a per-process counter.** Reopening a project and grouping again minted
+- **An MCP group's uid was a per-process counter.** Reopening a document and grouping again minted
   `grp-1` a second time, colliding with the group the previous session persisted — two nodes with
   one uid, after which every uid-addressed op found whichever came first in the tree. uids are the
   identity substrate that makes ops replay across clients, so this was wrong for sync and structural
