@@ -36,7 +36,7 @@ use crate::store::{self, Files, StoreError, Workspace};
 use crate::tabs::{TabMsg, Tabs};
 use crate::{AppState, auth};
 
-/// Most ops one `apply_ops` call may carry. A batch holds the project's lock for its whole run,
+/// Most ops one `apply_ops` call may carry. A batch holds the file's lock for its whole run,
 /// so this is the bound that keeps one confused caller from stalling a co-editing session.
 const MAX_BATCH_OPS: usize = 500;
 
@@ -1695,7 +1695,7 @@ impl NibMcp {
     }
 
     #[tool(
-        description = "Cheap TEXT outline of the active project — viewBox + one line per path (#index, name, bounds, fill/stroke, node count). No image. Use it to plan, measure, and resync #indices after structural ops; prefer it over render_document for reasoning about structure."
+        description = "Cheap TEXT outline of the open file — viewBox + one line per path (#index, name, bounds, fill/stroke, node count). No image. Use it to plan, measure, and resync #indices after structural ops; prefer it over render_document for reasoning about structure."
     )]
     async fn get_document(&self, ctx: RequestContext<RoleServer>) -> Result<String, ErrorData> {
         let user = self.user(&ctx).await?;
@@ -1723,7 +1723,7 @@ impl NibMcp {
     }
 
     #[tool(
-        description = "Get the active project's document as raw SVG markup. Verbose — prefer get_document to reason about structure; use this only when you need the exact source."
+        description = "Get the open file's document as raw SVG markup. Verbose — prefer get_document to reason about structure; use this only when you need the exact source."
     )]
     async fn get_svg(&self, ctx: RequestContext<RoleServer>) -> Result<String, ErrorData> {
         let user = self.user(&ctx).await?;
@@ -1733,7 +1733,7 @@ impl NibMcp {
     }
 
     #[tool(
-        description = "Render the active project to a PNG and return it as an image, so you can SEE the drawing and verify it reads correctly (get_document gives structure; this gives pixels). Image-heavy — render at checkpoints, not after every edit; pass a smaller `width` for a cheap glance, or `around` a shape/group name (or an explicit x/y/w/h) to crop in on just that part instead of re-rendering everything. Composited on the document's backdrop (white when it has none); labels render with the server's fonts, which may substitute a different face than the author saw."
+        description = "Render the open file to a PNG and return it as an image, so you can SEE the drawing and verify it reads correctly (get_document gives structure; this gives pixels). Image-heavy — render at checkpoints, not after every edit; pass a smaller `width` for a cheap glance, or `around` a shape/group name (or an explicit x/y/w/h) to crop in on just that part instead of re-rendering everything. Composited on the document's backdrop (white when it has none); labels render with the server's fonts, which may substitute a different face than the author saw."
     )]
     async fn render_document(
         &self,
@@ -1795,7 +1795,7 @@ impl NibMcp {
     }
 
     #[tool(
-        description = "Apply one editing operation to the active project — the full nib op vocabulary. `op` is a JSON object tagged by `type`. Examples: {\"type\":\"movePathBy\",\"path\":0,\"dx\":10,\"dy\":0}; {\"type\":\"setStyle\",\"path\":0,\"key\":\"fill\",\"value\":\"#ff0000\"}; {\"type\":\"deletePath\",\"path\":2}; {\"type\":\"booleanOp\",\"op\":\"union\",\"paths\":[0,1],\"id\":\"u1\"}. Returns a one-line ack, not the document. Structural ops (groupNodes/booleanOp/reorder*) renumber #indices — call get_document after. Persists + broadcasts to any live browser."
+        description = "Apply one editing operation to the open file — the full nib op vocabulary. `op` is a JSON object tagged by `type`. Examples: {\"type\":\"movePathBy\",\"path\":0,\"dx\":10,\"dy\":0}; {\"type\":\"setStyle\",\"path\":0,\"key\":\"fill\",\"value\":\"#ff0000\"}; {\"type\":\"deletePath\",\"path\":2}; {\"type\":\"booleanOp\",\"op\":\"union\",\"paths\":[0,1],\"id\":\"u1\"}. Returns a one-line ack, not the document. Structural ops (groupNodes/booleanOp/reorder*) renumber #indices — call get_document after. Persists + broadcasts to any live browser."
     )]
     async fn apply_op(
         &self,
@@ -2269,7 +2269,7 @@ impl NibMcp {
     }
 
     #[tool(
-        description = "Undo the last committed change to this project, or `steps` of them (redo reverses it). NOTE: the history is the DOCUMENT's, shared with the human editing it in the browser — undo can take back their change, not just yours. Use it to reverse a mistake you just made; don't use it to explore."
+        description = "Undo the last committed change to this file, or `steps` of them (redo reverses it). NOTE: the history is the DOCUMENT's, shared with the human editing it in the browser — undo can take back their change, not just yours. Use it to reverse a mistake you just made; don't use it to explore."
     )]
     async fn undo(
         &self,
@@ -3289,7 +3289,7 @@ mod tests {
     #[test]
     fn generated_uids_and_document_ids_are_unique_across_processes() {
         // Regression, and a nasty one: `group` minted the new <g>'s uid with the per-process
-        // counter, so reopening a project and grouping again produced "grp-1" a second time — a
+        // counter, so reopening a file and grouping again produced "grp-1" a second time — a
         // duplicate uid, after which every uid-addressed op found the OLDER node. Observed as
         // rotating a freshly-made group turning a different group entirely.
         let a: Vec<String> = (0..64).map(|_| super::fresh_uid()).collect();

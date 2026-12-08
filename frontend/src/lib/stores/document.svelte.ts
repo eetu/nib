@@ -86,7 +86,7 @@ type Clipboard = { subpaths: Subpath[]; attributes: Record<string, string>; name
 
 /** A whole-document swap, as opposed to an edit. `import` = the user brought a document in (drop /
  *  open file / paste / source edit); `new` = they started a blank one. Connected mode listens so a
- *  project can't silently keep receiving ops for a document it no longer holds. */
+ *  file can't silently keep receiving ops for a document it no longer holds. */
 export type DocumentReplacement =
   | { kind: "import"; svg: string; name: string | null }
   | { kind: "new" };
@@ -159,7 +159,7 @@ class DocumentStore {
   #syncSink: ((ops: unknown[]) => void) | null = null;
   #syncBuffer: unknown[] = [];
   // Told when the whole document is replaced rather than edited — ops can't express that, so
-  // connected mode needs to react (push the import into the project, or detach).
+  // connected mode needs to react (push the import into the file, or detach).
   #replaceSink: ((r: DocumentReplacement) => void) | null = null;
   // Connected mode: undo/redo step the file's history on the server, which every client shares. A
   // local step would leave the canvas and the file disagreeing; the server answers with a reload.
@@ -1324,17 +1324,17 @@ class DocumentStore {
   }
 
   /** Wire (or clear, `null`) a sink told when the whole document is swapped out from under an
-   *  open project — see [`DocumentReplacement`]. */
+   *  open file — see [`DocumentReplacement`]. */
   setReplaceSink(sink: ((r: DocumentReplacement) => void) | null): void {
     this.#replaceSink = sink;
   }
 
   /** Load a document the *user* brought in (drop, open file, paste, source edit) — as opposed to
-   *  [`load`], which is also how a project's own document is restored.
+   *  [`load`], which is also how a connected file's document is restored.
    *
    *  The distinction matters in connected mode: ops describe edits to a document, so replacing the
-   *  document wholesale while attached to a project desynced the two silently. The import is
-   *  announced here so connected mode can push it into the project instead. */
+   *  document wholesale while attached to a file would desync the two silently. The import is
+   *  announced here so connected mode can push it into the file instead. */
   importDocument(source: string, name: string | null = null): void {
     this.load(source, name);
     this.#replaceSink?.({ kind: "import", svg: source, name: this.fileName });

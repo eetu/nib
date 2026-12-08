@@ -86,7 +86,7 @@ Per-area detail in `frontend/CLAUDE.md`.
   form — is the identity substrate.
 - **One representation: the document tree** (`core/src/model/tree.rs`, `Node`/`Tree`).
   Imported *and* drawn content are nodes in the same tree — imported nodes parse from
-  source (verbatim spans, byte-for-byte re-emit); **drawn (added) paths** are `<path>`
+  source, keeping their verbatim spans for the byte-preserving serializer; **drawn (added) paths** are `<path>`
   nodes created by `add_drawn` (a fresh uid, appended to the root = top of z-order),
   carrying `added: true` + their whole style in `attributes`. Every editable shape
   projects to a flat `PathElement` (by `uid`) that tools/geometry/undo run on; edits
@@ -112,9 +112,7 @@ Per-area detail in `frontend/CLAUDE.md`.
   position}`) reorders arbitrarily + moves nodes in/out of groups (before/after a sibling, or inside
   a group). **Show/hide** is per-node
   (`SetNodeHidden` → `Node.hidden`, a group + its subtree) or per-path (`SetPathHidden`
-  → `PathElement.hidden`); both export `display="none"`. **Export is byte-for-byte
-  until something is edited/grouped/reordered/hidden/drawn** (grouping/reordering is an
-  active re-serialization of structure). *Caveat:* `GroupNodes` needs the selection to
+  → `PathElement.hidden`); both export `display="none"`. *Caveat:* `GroupNodes` needs the selection to
   share one parent (top-level selections always do); cross-level grouping is a no-op.
 - **Live (non-destructive) booleans** are a `<g>` node with `Node.boolean_op` set
   (union/subtract/intersect/exclude). Its element children stay editable **operands**;
@@ -174,9 +172,10 @@ Per-area detail in `frontend/CLAUDE.md`.
   it stays scannable as they grow. `hover()` drives live aids (pen rubber-band,
   circle centre-snap). Tools: select/move, pen (draw new paths — and *resume*
   an open subpath by clicking either endpoint; grabbing the head reverses the
-  subpath so appends still run off the tail, via `editor.reverseSubpath`),
-  circle (drag out a closed 4-node bezier), rotate, tilt, add-node, delete-node. Shapes are built as
-  editable paths (`model/shapes.ts`), not native `<circle>`/`<rect>`.
+  subpath so appends still run off the tail, via `editor.reverseSubpath`), text, eyedropper,
+  the shape primitives circle/rect/line/polygon/star, rotate, tilt, add-node, delete-node. A
+  primitive is drawn as an editable path built from a `ShapeSpec` (`AddShape`/`SetShape`), not a
+  native `<circle>`/`<rect>`.
   **`TRANSFORM_TOOLS`** (`tools/types.ts`) names the tools that work on the selection's *box* rather
   than its nodes (rotate, tilt): while one is active anchors are neither drawn nor hit-tested. That
   isn't decluttering — a circle's four anchors sit exactly on its box's edge-midpoint handles and
@@ -256,7 +255,7 @@ Per-area detail in `frontend/CLAUDE.md`.
   cursors (`transformCursor(handle, angle)` — an `ew-resize` arrow on a 45°-turned box points
   somewhere the drag won't go).
 - **Selection = node + path (+ element).** `selection` is the active node;
-  `selectedPath` is an explicit path selection (PATHS row / path-body click).
+  `selectedPath` is an explicit path selection (LAYERS row / path-body click).
   `selectedPathIndex` is the effective selected path: the selected node's path if
   any, else `selectedPath`. The STYLE panel targets it. `selectedElementUid`
   (orthogonal — each clears the other) selects a **non-shape element** (text/image/
@@ -363,12 +362,10 @@ Per-area detail in `frontend/CLAUDE.md`.
   `tools.newStyle` at creation, editable up front: with a create tool active and
   nothing selected, the panel becomes "new shape style" and edits those defaults
   (persisted). Imported paths edit a
-  `styleOverride` map, merged over their parsed `attributes` for display and
-  spliced into the source `<path>` tag on export (`withAttr`) so everything
-  else in the tag stays byte-for-byte. Same surgical splice writes an edited `d`
-  and a renamed `id`. `deleted` paths are dropped from render/export.
+  `style_override` map, merged over their parsed `attributes` for display and
+  written onto their element on export. `deleted` paths are dropped from render/export.
 - **Source is editable + persistence is layered.** The SOURCE drawer re-parses
-  edited SVG via `editor.load` (fail-safe: bad markup throws in `parseSvg`
+  edited SVG via `editor.importDocument` (fail-safe: the core's parse rejects bad markup
   before anything mutates, so the doc is untouched and an error shows). The
   document + selection persist in localStorage; File System Access **handles**
   persist in **IndexedDB** (`workspace/handles.ts`) so save-back survives HMR
@@ -403,7 +400,8 @@ Per-area detail in `frontend/CLAUDE.md`.
   tool: shift-drag axis-locks (nodes/handles/whole-shape), arrows nudge the
   selection (shift ×10), ⌘C/V/X/D copy/paste/cut/duplicate (an internal
   `#clipboard`; pastes are `added` paths offset +10,+10), Delete removes the
-  selected node or path, Esc returns to the select tool.
+  selected node or path. Esc keeps the tool and steps out one rung at a time: cancel the
+  drag → release a borrowed tool → finish the pen path → leave node edit → deselect.
 - **The shell has three regions, by role** (halo-interaction's layout): **navigate** on the left
   (`SidePanel` — layers · files as *tabs*; they're all lists you go to, pick from and
   leave, and stacked they competed for one column), the **surface** in the middle, and the
@@ -525,12 +523,11 @@ client-side pro pillars, all running on the core):
      imports it, round-trips it **byte-for-byte**, and canonically exports it render-equivalent, so
      the whole nib→app→nib loop is a standing test. More producers (Figma/Inkscape) welcome but the
      gate + a real third-party round-trip is the 1.0 bar.
-  2. **Cross-browser smoke — LANDED.** e2e was Chromium-only; `playwright.config.ts` now adds
-     **WebKit** + **Firefox** projects that run a `@cross`-tagged smoke subset (boot+render+undo,
-     pointer draw, blank doc, dblclick node-edit, palette/keyboard, history) — proving the WASM core
-     boots, renders, and takes edits on all three engines — while Chromium keeps the full 51 (incl.
-     the File-System-Access / clipboard paths those engines gate). CI installs all three. Matrix:
-     63 green (51 + 6 + 6).
+  2. **Cross-browser smoke — LANDED.** `playwright.config.ts` runs **WebKit** + **Firefox**
+     projects on a `@cross`-tagged smoke subset (boot+render+undo, pointer draw, blank doc,
+     dblclick node-edit, palette/keyboard, history) — proving the WASM core boots, renders, and
+     takes edits on all three engines — while Chromium runs the full suite (incl. the
+     File-System-Access / clipboard paths those engines gate). CI installs all three.
   3. **Pixel-verify the new tools — LANDED.** `core/tests/tool_pixels.rs` applies each tool's op,
      canonically exports, rasterizes with resvg, and asserts the *pixels* changed as promised (not
      just the model): rotate 90° swaps a portrait bbox to landscape, flip-H mirrors an asymmetric
@@ -708,8 +705,8 @@ client-side pro pillars, all running on the core):
     one JSON line** (`url`, `mcp`, `port`, `root`, `reused`) for whatever launched it; logs go to
     stderr. A `notify` watcher (250ms debounce) feeds `external_change` + the tab `files` signal.
     SIGINT/SIGTERM/SIGHUP stop it, with a 2s grace before exit, since an open tab's socket never
-    ends on its own.
- Plan + review: `~/.claude/plans/nib-vite-plugin.md`.\n  - **`@anarkisti/nib`** (`npm/`, the esbuild/biome pattern): a wrapper package (the Vite plugin
+    ends on its own. Plan + review: `~/.claude/plans/nib-vite-plugin.md`.
+  - **`@anarkisti/nib`** (`npm/`, the esbuild/biome pattern): a wrapper package (the Vite plugin
     at `/vite`, a `nib` command, the connected-mode editor in `app/`) plus one package per
     platform (`platforms/*`, `os`/`cpu`-gated optional deps) shipping the binary as `bin/nib`. The
     plugin spawns `nib serve`, reads the JSON line, redirects `/__nib[?file=…]` to it and logs the
@@ -826,7 +823,7 @@ client-side pro pillars, all running on the core):
 - **Phase D — LANDED (folded into E3):** arbitrary *nested* groups are the object tree
   itself — `GroupNodes`/`UngroupNode`/`ReorderNode`/`SetNodeHidden` on stable-id (`uid`)
   addressing; drawn + imported content unified into one tree, `<g>`-wrapped on export.
-- **Phase E (the big model shift — E1 flip + E2 LANDED):** grew from **paths-only** (rest
+- **Phase E (the big model shift) — LANDED:** grew from **paths-only** (rest
   preserved as an opaque source string) toward a **full SVG element tree** (`core/src/model/
   tree.rs`), so **save re-emits the tree** ("import → native → export" cornerstone). Key
   insight kept it safe: **per-node original text** (unedited node re-emits verbatim →
@@ -834,10 +831,11 @@ client-side pro pillars, all running on the core):
   **What's live:** the `Editor` holds a parsed `Tree` as a **constant serialization base**;
   `doc.paths` stays the mutable working model (**ops + undo unchanged**), seeded via
   `Tree::project_paths` so **imported primitives (`<rect>`/`<circle>`/`<ellipse>`/`<line>`/
-  `<polygon>`/`<polyline>`) are editable paths** (each carries a stable `uid`); `to_svg` =
-  `serialize_via_tree` (reconcile flat edits by uid onto a tree clone — edited primitive →
-  `<path>`, deleted dropped, siblings verbatim, drawn paths + baked booleans emitted from
-  their tree nodes — then inject defs + grow viewBox). Edited primitives **re-fit** on export — a form-preserving move/resize stays
+  `<polygon>`/`<polyline>`) are editable paths** (each carries a stable `uid`); serializing
+  reconciles flat edits by uid onto a tree clone (deleted dropped, drawn paths + baked booleans
+  emitted from their tree nodes), then injects defs + grows the viewBox — `serialize_canonical`
+  regenerating every element for the default export, `serialize_via_tree` keeping untouched
+  siblings verbatim. Edited primitives **re-fit** on export — a form-preserving move/resize stays
   `<rect>`/`<circle>`/… with updated attrs, only a freeform reshape falls to `<path>`
   (`tree::refit`). **Rendering is fully declarative (#30 landed):** `EditorCanvas` draws the
   whole document from `editor.renderTree()` — editable shapes as `<path>` from the model in
@@ -849,16 +847,15 @@ client-side pro pillars, all running on the core):
   select on canvas (DOM `data-uid` when the model hit misses) + a transform box (measured from the
   rendered DOM bbox) with move/resize/rotate composing an SVG `transform` matrix (a plain move with
   no existing transform edits x/y for clean markup); the Inspector's element section edits authored
-  attrs (x/y/w/h/font-size/fill) + text content via `SetNodeAttr`/`SetNodeText`. **E5 (defs) in
-  progress:** `<defs>` content is inert — clip/mask/filter/gradient defs render + round-trip
+  attrs (x/y/w/h/font-size/fill) + text content via `SetNodeAttr`/`SetNodeText`. **E5 defs
+  LANDED:** `<defs>` content is inert — clip/mask/filter/gradient defs render + round-trip
   byte-for-byte, but their inner shapes no longer project as phantom editable paths (`DEF_CONTAINERS`
   skip in `collect_paths`); imported source gradients that fit the model (objectBoundingBox) are
   **editable in place** — the first edit adopts them into `doc.gradients` keeping their id, and
   `serialize_via_tree` drops the source def (`Tree::remove_gradient_defs`) so it defines once
   (byte-for-byte until adoption); ones that don't fit (userSpaceOnUse/gradientTransform/…) stay
-  read-only. *(The default save is now the canonical export — see the "SVG export is canonical"
-  cornerstone; the separate paths-only "export normalized copy" was retired as redundant once
-  canonical became the default.)* **E5 — and the editor track (A→B→E) — is complete; what remains is finalization**
+  read-only. *(Save is the canonical export — see the "SVG export is canonical" cornerstone.)*
+  **E5 — and the editor track (A→B→E) — is complete; what remains is finalization**
   (coverage/fidelity on a real-SVG corpus, robustness + large-doc perf, UX polish, ship 1.0).
   Full plan: `~/.claude/plans/nib-full-svg-dom.md`.
   Paired UX **(landed early, ahead of E):** a persisted **basic/advanced** UI preference
