@@ -42,7 +42,7 @@
   function apply() {
     try {
       // importDocument, not load: hand-editing the source replaces the whole document, so an open
-      // project has to receive it rather than drift from what's on screen.
+      // file has to receive it rather than drift from what's on screen.
       editor.importDocument(draft, editor.fileName);
       editor.dirty = true;
       dirty = false;

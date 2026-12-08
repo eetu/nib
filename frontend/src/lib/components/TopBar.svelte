@@ -99,7 +99,7 @@
       {/if}
     {/if}
     <!-- Connected mode only, and dynamically imported so the standalone build ships none of the
-         backend code. Outside the hasDocument test on purpose: it's what re-opens the project on
+         backend code. Outside the hasDocument test on purpose: it's what re-opens the file on
          load, so gating it on a document already being there would be circular. -->
     {#if BACKEND}
       {#await import("./FileLink.svelte") then M}

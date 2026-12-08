@@ -2,8 +2,8 @@
 #
 # Two build inputs: the Rust `core/` crate (nib-core) compiled to WASM, and the
 # SvelteKit frontend that consumes it via a `link:` dep (frontend imports `nib-core`,
-# resolved to ../core/pkg). The frontend recipes build the core first. See CLAUDE.md
-# and the roadmap — the model/geometry/op engine lives in the Rust core.
+# resolved to ../core/pkg). The frontend recipes build the core first. See CLAUDE.md:
+# the model/geometry/op engine lives in the Rust core.
 #
 # Yarn = the repo-vendored release (pinned by yarnPath in frontend/.yarnrc.yml),
 # run via node. No global yarn / corepack needed.
@@ -23,7 +23,7 @@ build-core:
 opt-core: build-core
     if command -v wasm-opt >/dev/null 2>&1; then cp core/pkg/nib_core_bg.wasm /tmp/nib_core_unopt.wasm; wasm-opt -Oz --enable-bulk-memory --enable-bulk-memory-opt --enable-mutable-globals --enable-sign-ext --enable-nontrapping-float-to-int core/pkg/nib_core_bg.wasm -o core/pkg/nib_core_bg.wasm || cp /tmp/nib_core_unopt.wasm core/pkg/nib_core_bg.wasm; else echo "wasm-opt (binaryen) not found — shipping the unoptimized core .wasm"; fi
 
-# Native core tests (the correctness oracle as the model is ported into Rust).
+# Core engine tests, native.
 test-core:
     cargo test -p nib-core
 
@@ -57,7 +57,7 @@ dev-frontend: build-core
 build: opt-core
     cd frontend && node .yarn/releases/yarn-*.cjs build
 
-# Phase C backend (:4321): build the SPA, then serve it + the projects API/MCP/WS through **bacon**
+# The backend (:4321): build the SPA, then serve it + the files API/MCP/WS through **bacon**
 # (auto-reloads the Rust on source changes; `cargo install bacon`). Links nib-core natively — the
 # same engine the browser drives via WASM. Runs from backend/, so NIB_DIST defaults to
 # ../frontend/dist, NIB_DB→backend/nib.db, NIB_DEV_TOKEN→nib-dev-token, NIB_PORT→4321.
