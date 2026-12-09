@@ -67,28 +67,83 @@ clean SVG: one element per line, and a rectangle you only moved stays a `<rect>`
 
 ## With an LLM
 
-`nib serve <dir>` runs the editor on a folder of SVGs. Every edit is written to the file as you
-make it, an edit made on disk shows up on the canvas, and an MCP server at `/mcp` lets a model
-draw in the same documents. In a Vite project, the [`@anarkisti/nib`](./npm) plugin starts it
-with the dev server; [its README](./npm/README.md) has the setup.
+`nib serve` runs the editor on a folder of SVGs on your machine. Every edit is written to the
+file as you make it, an edit made on disk shows up on the canvas, and an MCP server lets a model
+draw in the same documents. It ships on npm as
+[`@anarkisti/nib`](https://www.npmjs.com/package/@anarkisti/nib), for macOS and Linux (arm64,
+x64) on Node 22 or later.
+
+### In a Vite project
+
+```sh
+npm install -D @anarkisti/nib
+```
+
+```ts
+// vite.config.ts
+import nib from "@anarkisti/nib/vite";
+import { defineConfig } from "vite";
+
+export default defineConfig({
+  plugins: [nib({ root: "src/lib/icons" })],
+});
+```
+
+`vite dev` then starts nib on that folder at `http://127.0.0.1:3062/` and prints its MCP address.
+`/__nib` on the dev server redirects to the editor, and `/__nib?file=logos/mark.svg` opens that
+file.
+
+| Option | |
+| --- | --- |
+| `root` | the folder of SVGs, relative to the Vite root (default: the Vite root) |
+| `port` | nib's port (default `3062`; when it's taken, nib picks another) |
+| `open` | open the editor when the dev server starts (default `false`) |
+
+### Without Vite
 
 ```sh
 npx @anarkisti/nib serve src/lib/icons
+```
+
+and open `http://127.0.0.1:3062/`. `--port <n>` picks the port; `npm install -g @anarkisti/nib`
+puts `nib` on your path. One server runs per folder: a second `nib serve` there reports the one
+running and exits.
+
+### Connect the model
+
+nib asks for port 3062 in every project, so the server is registered once:
+
+```sh
 claude mcp add --transport http nib-local http://127.0.0.1:3062/mcp
 ```
+
+or, in a client's JSON config:
+
+```json
+{ "mcpServers": { "nib-local": { "type": "http", "url": "http://127.0.0.1:3062/mcp" } } }
+```
+
+The client draws in whichever folder's nib holds 3062; a second folder's nib takes another port
+and says so. Then ask for a drawing, e.g. *"draw a magnifier icon in search.svg and show it to
+me"*.
 
 The model gets cheap text reads (`get_document`, `find`), a rendered image when it needs to see
 (`render_document`), the editor's whole op vocabulary (`apply_op`, `apply_ops`), drawing tools
 (`draw_path`, `add_shape`, `add_text`, `set_style`, `set_gradient`, `boolean_op`, `group`,
-`mirror`, …) and the file's shared undo history, and `show` puts a file on your screen. What an
-SVG can't hold (stable ids, live booleans, the backdrop) is kept in `.nib/models/` beside the
-files.
+`mirror`, …) and the file's shared undo history, and `show` puts a file on your screen.
+
+What an SVG can't hold (stable ids, live booleans, the backdrop) is kept in `.nib/models/` beside
+the files. Commit it to keep those across clones, or add `.nib/` to `.gitignore`.
 
 ## Self-hosting
 
 `ghcr.io/eetu/nib` (linux/arm64) serves the editor, the files API, live sync and MCP on port
 3009, keeping its SQLite database and every user's folder under `/data`. Users sign in through
-OpenID Connect; each gets a folder and a bearer token (Settings) for their MCP client.
+OpenID Connect; each gets a folder and a bearer token (Settings) for their MCP client:
+
+```sh
+claude mcp add --transport http nib https://nib.example.com/mcp --header "Authorization: Bearer <token>"
+```
 
 | Variable | |
 | --- | --- |
