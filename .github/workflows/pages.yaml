@@ -37,11 +37,8 @@ jobs:
       # The Rust `nib-core` crate compiles to WASM and is consumed by the frontend via a
       # link: dep (../core/pkg). Build it BEFORE `yarn install` so the link target exists.
       # ubuntu-latest ships rustup + stable, so we only add the wasm target + wasm-pack.
-      - name: Add wasm target
-        run: rustup target add wasm32-unknown-unknown
-
-      - name: Install wasm-pack
-        run: cargo install wasm-pack --locked
+      - name: wasm-pack
+        uses: ./.github/actions/wasm-pack
 
       # Optional size pass — a binaryen failure must not break the deploy (the build step
       # skips wasm-opt if it's absent and ships the cargo-optimized .wasm).

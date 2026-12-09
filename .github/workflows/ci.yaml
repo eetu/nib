@@ -1,15 +1,17 @@
 name: CI
 
-# Guards every push to main + all PRs: the Rust core tests, the frontend typecheck/lint/
-# format, the Playwright browser smoke test that drives the real app on the WASM core, and the
-# npm package's gate. A release pull request (from `X.Y.Z` or `release/X.Y.Z`, see `just
-# release`) ships itself once ready and green: Ship.
+# main changes only through pull requests, and a pull request's run checks the areas it touches.
+# The weekly run checks everything on main, keeps the caches every pull request reads from main
+# alive, and catches toolchain drift. A release pull request (from `X.Y.Z` or `release/X.Y.Z`,
+# see `just release`) ships itself once ready and green: Ship.
 on:
-  push:
-    branches: [main]
   pull_request:
+    branches: [main]
     # ready_for_review: a draft marked ready ships.
     types: [opened, synchronize, reopened, ready_for_review]
+  schedule:
+    - cron: "23 4 * * 1"
+  workflow_dispatch:
 
 permissions:
   contents: read
@@ -20,95 +22,173 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  # The backend was never compiled in CI — it now ships as a container and owns auth, so it gets
-  # the same clippy/fmt/test gate the rest of the workspace has.
-  backend:
+  # Which areas a pull request touches; each job below runs only for its own. Docs (README,
+  # docs/, other markdown), samples/, LICENSE and the other workflows run nothing but ci-gate. A
+  # scheduled or manual run runs every job.
+  #
+  # Rust and Frontend also skip when they already passed on these very inputs: each saves a
+  # marker keyed by a hash of the files its filter names, and a later push to the pull request
+  # that leaves them as they were finds it. The weekly run ignores markers.
+  changes:
+    name: Changes
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pull-requests: read
+    outputs:
+      rust: >-
+        ${{ github.event_name != 'pull_request'
+        || (steps.filter.outputs.rust == 'true' && steps.rust.outputs.cache-hit != 'true') }}
+      frontend: >-
+        ${{ github.event_name != 'pull_request'
+        || (steps.filter.outputs.frontend == 'true' && steps.frontend.outputs.cache-hit != 'true') }}
+      npm: ${{ github.event_name != 'pull_request' || steps.filter.outputs.npm }}
+      rust-key: ${{ steps.keys.outputs.rust }}
+      frontend-key: ${{ steps.keys.outputs.frontend }}
     steps:
-      - name: Checkout
-        uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7
-
-      - name: Rust toolchain
-        uses: dtolnay/rust-toolchain@stable
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: dorny/paths-filter@ceb8a2b8f2d89434be7ff52d3de7ec3738c5cc9d # v4.0.3
+        id: filter
+        if: github.event_name == 'pull_request'
         with:
-          components: clippy, rustfmt
+          filters: |
+            workflow: &workflow
+              - .github/workflows/ci.yaml
+              - .github/actions/**
+            cargo: &cargo
+              - Cargo.toml
+              - Cargo.lock
+            core: &core
+              - core/**
+            rust:
+              - *workflow
+              - *cargo
+              - *core
+              - backend/**
+            frontend:
+              - *workflow
+              - *cargo
+              - *core
+              - frontend/**
+              # wasm-pack's version is read from it.
+              - Dockerfile
+            npm:
+              - *workflow
+              # The package's version check reads the workspace's.
+              - Cargo.toml
+              - npm/**
+      # The same files as the filters above, hashed: a job's marker key.
+      - id: keys
+        if: github.event_name == 'pull_request'
+        run: |
+          {
+            echo "rust=passed-rust-$RUST"
+            echo "frontend=passed-frontend-$FRONTEND"
+          } >>"$GITHUB_OUTPUT"
+        env:
+          RUST: >-
+            ${{ hashFiles('.github/workflows/ci.yaml', '.github/actions/**', 'Cargo.toml',
+            'Cargo.lock', 'core/**', 'backend/**') }}
+          FRONTEND: >-
+            ${{ hashFiles('.github/workflows/ci.yaml', '.github/actions/**', 'Cargo.toml',
+            'Cargo.lock', 'core/**', 'frontend/**', 'Dockerfile') }}
+      - id: rust
+        if: github.event_name == 'pull_request'
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: .passed
+          key: ${{ steps.keys.outputs.rust }}
+          lookup-only: true
+      - id: frontend
+        if: github.event_name == 'pull_request'
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: .passed
+          key: ${{ steps.keys.outputs.frontend }}
+          lookup-only: true
 
-      - name: Cache cargo
-        uses: Swatinem/rust-cache@e18b497796c12c097a38f9edb9d0641fb99eee32 # v2
-
-      - name: Format
-        run: cargo fmt --all -- --check
-
-      - name: Clippy
-        run: cargo clippy --workspace --all-targets -- -D warnings
-
-      - name: Backend tests
-        run: cargo test -p nib-backend
-
-  test:
+  # The whole workspace: the core's suite (the engine's parity oracle, plus its fidelity, pixel
+  # and perf gates) and the backend's.
+  rust:
+    name: Rust
+    needs: changes
+    if: needs.changes.outputs.rust == 'true'
     runs-on: ubuntu-latest
     steps:
-      - name: Checkout
-        uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec # stable
+        with:
+          toolchain: stable
+          components: clippy, rustfmt
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - run: cargo fmt --all -- --check
+      - run: cargo clippy --workspace --all-targets -- -D warnings
+      - run: cargo test --workspace
+      - name: Remember the pass
+        if: github.event_name == 'pull_request'
+        run: mkdir -p .passed && echo ok >.passed/ok
+      - if: github.event_name == 'pull_request'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: .passed
+          key: ${{ needs.changes.outputs.rust-key }}
 
-      # ubuntu-latest ships rustup + stable; add the wasm target + wasm-pack for the core.
-      - name: Add wasm target
-        run: rustup target add wasm32-unknown-unknown
-
-      - name: Install wasm-pack
-        run: cargo install wasm-pack --locked
-
-      - name: Core — test (native) + build (WASM)
-        run: |
-          cargo test -p nib-core
-          wasm-pack build core --target web
-
-      - name: Install Node.js
-        uses: actions/setup-node@48b55a011bda9f5d6aeb4c2d9c7362e8dae4041e # v6
+  # The editor on the WASM core: typecheck, lint, format, unit tests, the production build, and
+  # Playwright driving it.
+  frontend:
+    name: Frontend
+    needs: changes
+    if: needs.changes.outputs.frontend == 'true'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: ./.github/actions/wasm-pack
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      # The editor takes the core as a link: dependency on core/pkg, so it is built first.
+      - run: wasm-pack build core --target web
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version-file: frontend/.node-version
-
-      - name: Install dependencies
-        working-directory: frontend
-        run: node .yarn/releases/yarn-*.cjs install --immutable
-
-      - name: Validate + unit tests
+      - name: Validate, unit tests, build
         working-directory: frontend
         run: |
-          node .yarn/releases/yarn-*.cjs validate
-          node .yarn/releases/yarn-*.cjs test
-
-      - name: Build
-        working-directory: frontend
-        run: node .yarn/releases/yarn-*.cjs build
-
-      # Chromium runs the full suite; webkit + firefox run the `@cross` smoke subset (see
-      # playwright.config.ts) so the WASM core is proven to boot + render on all three engines.
-      - name: Install Playwright browsers
-        working-directory: frontend
-        run: node_modules/.bin/playwright install --with-deps chromium webkit firefox
-
+          yarn() { node .yarn/releases/yarn-*.cjs "$@"; }
+          yarn install --immutable
+          yarn validate
+          yarn test
+          yarn build
+      # Chromium runs the full suite; WebKit and Firefox the `@cross` smoke subset
+      # (playwright.config.ts), so the core is proven to boot and take edits on all three engines.
       - name: E2E (Playwright)
         working-directory: frontend
-        run: node .yarn/releases/yarn-*.cjs test:e2e
+        run: |
+          node_modules/.bin/playwright install --with-deps chromium webkit firefox
+          node .yarn/releases/yarn-*.cjs test:e2e
+      - name: Remember the pass
+        if: github.event_name == 'pull_request'
+        run: mkdir -p .passed && echo ok >.passed/ok
+      - if: github.event_name == 'pull_request'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: .passed
+          key: ${{ needs.changes.outputs.frontend-key }}
 
   # @anarkisti/nib: typecheck, lint, and the publish smoke (pack, install, import, typecheck, run
   # the plugin) with stand-ins for the editor and binary. The release runs it again with the real
   # ones; this catches a broken package before a release tag exists.
   npm:
+    name: npm package
+    needs: changes
+    if: needs.changes.outputs.npm == 'true'
     runs-on: ubuntu-latest
     defaults:
       run:
         working-directory: npm
     steps:
-      - name: Checkout
-        uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7
-
-      - name: Install Node.js
-        uses: actions/setup-node@48b55a011bda9f5d6aeb4c2d9c7362e8dae4041e # v6
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version-file: npm/.node-version
-
       - name: Validate & smoke
         run: |
           yarn() { node .yarn/releases/yarn-*.cjs "$@"; }
@@ -124,14 +204,10 @@ jobs:
     outputs:
       version: ${{ steps.check.outputs.version }}
     steps:
-      - name: Checkout
-        uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7
-
-      - name: Install Node.js
-        uses: actions/setup-node@48b55a011bda9f5d6aeb4c2d9c7362e8dae4041e # v6
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version-file: npm/.node-version
-
       - id: check
         name: Version, packages, changelog and tag agree
         env:
@@ -156,12 +232,12 @@ jobs:
           fi
           echo "version=$version" >>"$GITHUB_OUTPUT"
 
-  # Every job that ran passed. The one check worth requiring on main: it covers the jobs above,
-  # including the ones a branch rule doesn't name.
+  # The one check to require on main: skipped jobs never report, and a skipped required check
+  # would hold a pull request forever.
   ci-gate:
     name: CI gate
     if: always()
-    needs: [backend, test, npm, release]
+    needs: [changes, rust, frontend, npm, release]
     runs-on: ubuntu-latest
     steps:
       - name: Every job that ran passed
@@ -174,6 +250,8 @@ jobs:
   ship:
     name: Ship
     needs: [release, ci-gate]
+    # A job skipped upstream (one whose inputs already passed) leaves the implicit success() false,
+    # so the gate's result decides instead.
     if: >-
       !cancelled()
       && needs.release.outputs.version != ''

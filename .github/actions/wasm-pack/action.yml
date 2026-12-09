@@ -1,0 +1,15 @@
+name: wasm-pack
+description: >-
+  The wasm32 target, and wasm-pack from its prebuilt release at the version the Dockerfile pins
+  (building it with `cargo install` takes a minute and a half).
+runs:
+  using: composite
+  steps:
+    - shell: bash
+      run: |
+        rustup target add wasm32-unknown-unknown
+        version=$(sed -n 's/^ARG WASM_PACK_VERSION=//p' "$GITHUB_WORKSPACE/Dockerfile")
+        asset="wasm-pack-$version-$(uname -m)-unknown-linux-musl"
+        curl -sSfL "https://github.com/rustwasm/wasm-pack/releases/download/$version/$asset.tar.gz" |
+          tar -xz --strip-components=1 -C "$HOME/.cargo/bin" "$asset/wasm-pack"
+        wasm-pack --version
