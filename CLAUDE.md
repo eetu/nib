@@ -453,7 +453,7 @@ Per-area detail in `frontend/CLAUDE.md`.
   job never reports. `pages.yaml` builds + deploys the demo (size-optimizing the `.wasm` when
   binaryen installs). wasm-pack comes from its prebuilt release through
   `.github/actions/wasm-pack`, at the version the Dockerfile pins.
-- **Releasing** (the flow `../luoto` uses): `just release X.Y.Z` (from an up-to-date main) opens a
+- **Releasing** (the flow `../umpio` uses): `just release X.Y.Z` (from an up-to-date main) opens a
   pull request from `release/X.Y.Z` with the version bumped everywhere it lives (Cargo workspace,
   `frontend/package.json`, the npm packages) and `[Unreleased]` dated. CI's **Release check**
   holds those to one untagged version; once the PR is ready and green, **Ship** squash-merges it,
