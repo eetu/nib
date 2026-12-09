@@ -446,10 +446,14 @@ Per-area detail in `frontend/CLAUDE.md`.
 - Dev: `just dev` (or `cd frontend && yarn dev`) → http://localhost:5173.
 - Validate: `just validate` (typecheck + lint + format). Tests: `just test`
   (`cargo test` + vitest); `just test-e2e` (Playwright browser smoke on a built app).
-- **CI:** `ci.yaml` runs the core tests + validate + unit + e2e + the npm package's gate on every
-  push/PR, behind one `CI gate` job; `pages.yaml` builds + deploys the demo (size-optimizing the
-  `.wasm` when binaryen installs). Both build the Rust core before the frontend.
-- **Releasing** (the flow `../luoto` uses): `just release X.Y.Z` (from an up-to-date main) opens a
+- **CI:** `ci.yaml` runs on pull requests and weekly on main. A pull request runs only the jobs
+  for the areas it touches (Rust: the workspace's fmt/clippy/tests; Frontend: the WASM core, then
+  validate + unit + build + e2e; the npm package's gate), and Rust and Frontend skip on inputs
+  that already passed; docs run nothing. `CI gate` is main's one required check, since a skipped
+  job never reports. `pages.yaml` builds + deploys the demo (size-optimizing the `.wasm` when
+  binaryen installs). wasm-pack comes from its prebuilt release through
+  `.github/actions/wasm-pack`, at the version the Dockerfile pins.
+- **Releasing** (the flow `../umpio` uses): `just release X.Y.Z` (from an up-to-date main) opens a
   pull request from `release/X.Y.Z` with the version bumped everywhere it lives (Cargo workspace,
   `frontend/package.json`, the npm packages) and `[Unreleased]` dated. CI's **Release check**
   holds those to one untagged version; once the PR is ready and green, **Ship** squash-merges it,
