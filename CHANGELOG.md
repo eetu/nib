@@ -6,6 +6,27 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+### Added
+
+- **`nib mcp <dir>`**, MCP on stdio for a folder: it talks to the nib serving that folder on
+  whatever port it took, or serves the folder itself for the session. Registered with
+  `--scope project`, one `.mcp.json` reaches the right files in every checkout.
+
+### Changed
+
+- **Saving changes only what you changed.** A path you didn't touch keeps its path data as written,
+  a shape you didn't edit keeps its attributes, and the file keeps its own indentation, so a
+  recolour is a one-line diff.
+- **`.nib/models/` stays out of git** by default; `.nib/.gitignore` is updated unless you've edited
+  it.
+- MCP `list_files` and `open_file` name the folder they're in.
+- The Vite plugin suggests registering `nib mcp` for the project.
+
+### Fixed
+
+- A label with no font of its own renders in the browser's default font, as it does outside nib,
+  rather than in the interface's.
+
 ## [0.2.0] - 2026-12-07
 
 Four tracks since 0.1.0: documents became files in a folder (and nib can run on one of yours), the

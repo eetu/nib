@@ -884,16 +884,16 @@ fn has_inline_content(tag: &str, attrs: &[(String, String)], children: &[Node]) 
         .any(|c| matches!(c, Node::Other(_)) || matches!(c, Node::Text(s) if !s.trim().is_empty()))
 }
 
-/// Pretty (canonical) emit: one element per line at 2-space depth, dropping the source's
+/// Pretty (canonical) emit: one element per line, `indent` per level, dropping the source's
 /// inter-element whitespace entirely. Structural edits (delete/group/reorder/move) leave that
 /// whitespace stranded — blank lines, jammed-together group children, misindented moved nodes —
 /// so the canonical export re-derives it instead of carrying it. Elements with significant
 /// content emit their children inline + verbatim so nothing that renders is disturbed.
-fn emit_pretty(node: &Node, out: &mut String, precision: usize, depth: usize) {
+fn emit_pretty(node: &Node, out: &mut String, precision: usize, depth: usize, indent: &str) {
     match node {
         Node::Text(s) | Node::Other(s) => out.push_str(s),
         Node::Comment(s) => {
-            newline_indent(out, depth);
+            newline_indent(out, depth, indent);
             out.push_str(s.trim());
         }
         Node::Element {
@@ -927,7 +927,7 @@ fn emit_pretty(node: &Node, out: &mut String, precision: usize, depth: usize) {
             // `<g/>` on the next save).
             let empty = baked.is_none() && kids.is_empty();
             let open = regen_open(tag, attrs, empty);
-            newline_indent(out, depth);
+            newline_indent(out, depth, indent);
             out.push_str(&if *hidden {
                 with_display_none(&open)
             } else {
@@ -939,9 +939,9 @@ fn emit_pretty(node: &Node, out: &mut String, precision: usize, depth: usize) {
             match (baked, inline) {
                 // A live boolean's computed `<path>`, alone on its own line.
                 (Some(baked), _) => {
-                    newline_indent(out, depth + 1);
+                    newline_indent(out, depth + 1, indent);
                     out.push_str(&baked);
-                    newline_indent(out, depth);
+                    newline_indent(out, depth, indent);
                 }
                 // Mixed/text content: emit verbatim, no added whitespace, close on the same line.
                 (None, true) => {
@@ -951,9 +951,9 @@ fn emit_pretty(node: &Node, out: &mut String, precision: usize, depth: usize) {
                 }
                 (None, false) => {
                     for c in kids {
-                        emit_pretty(c, out, precision, depth + 1);
+                        emit_pretty(c, out, precision, depth + 1, indent);
                     }
-                    newline_indent(out, depth);
+                    newline_indent(out, depth, indent);
                 }
             }
             out.push_str("</");
@@ -964,24 +964,47 @@ fn emit_pretty(node: &Node, out: &mut String, precision: usize, depth: usize) {
 }
 
 /// Break to a fresh line at `depth` (no leading break at the root, which starts the document).
-fn newline_indent(out: &mut String, depth: usize) {
+fn newline_indent(out: &mut String, depth: usize, indent: &str) {
     if !out.is_empty() {
         out.push('\n');
     }
     for _ in 0..depth {
-        out.push_str("  ");
+        out.push_str(indent);
     }
 }
 
-/// Re-emit the tree **pretty-printed** — the canonical export's formatter (see [`emit_pretty`]).
-/// Prolog/epilog are trimmed to their own lines and the file ends with exactly one newline.
+/// The indent the file was written with: the whitespace that starts the root's first indented
+/// child line — two spaces, four, a tab. A file nib writes keeps the style it came in, so the
+/// first save of a hand-written SVG doesn't re-indent every line. Two spaces when the source has
+/// no indented child (a one-liner, or children flush with the root).
+fn indent_unit(tree: &Tree) -> String {
+    let Node::Element { children, .. } = &tree.root else {
+        return "  ".to_string();
+    };
+    children
+        .iter()
+        .find_map(|c| match c {
+            Node::Text(s) => {
+                let (_, after) = s.rsplit_once('\n')?;
+                let uniform = after.bytes().all(|b| b == b' ') || after.bytes().all(|b| b == b'\t');
+                (!after.is_empty() && uniform).then(|| after.to_string())
+            }
+            _ => None,
+        })
+        .unwrap_or_else(|| "  ".to_string())
+}
+
+/// Re-emit the tree **pretty-printed** — the canonical export's formatter (see [`emit_pretty`]),
+/// indented as the source was ([`indent_unit`]). Prolog/epilog are trimmed to their own lines and
+/// the file ends with exactly one newline.
 pub fn serialize_tree_pretty(tree: &Tree, precision: usize) -> String {
     let mut out = String::with_capacity(tree.prolog.len() + tree.epilog.len() + 256);
     let prolog = tree.prolog.trim();
     if !prolog.is_empty() {
         out.push_str(prolog);
     }
-    emit_pretty(&tree.root, &mut out, precision, 0);
+    let indent = indent_unit(tree);
+    emit_pretty(&tree.root, &mut out, precision, 0, &indent);
     let epilog = tree.epilog.trim();
     if !epilog.is_empty() {
         out.push('\n');
@@ -1486,10 +1509,13 @@ fn reconcile_node(
             *tag = "path".to_string();
             *edited = true;
         } else {
-            // Keep the primitive if the edited/regenerated geometry still fits its form (`refit`);
-            // a freeform reshape that broke the form falls to `<path>`. `regenerate_all` re-emits
-            // even an unedited shape (from the model geometry) for a clean canonical export.
-            if p.edited || regenerate_all {
+            // Keep the primitive if the edited geometry still fits its form (`refit`); a freeform
+            // reshape that broke the form falls to `<path>`. Only an edited shape's geometry is
+            // regenerated, canonical export included: an unedited one keeps the `d` and attributes
+            // it was written with (its arcs, its relative commands), so a save changes the lines
+            // that changed and no others. That's sound because a projected shape's geometry is
+            // its own attributes read as written, and every op that moves geometry marks it edited.
+            if p.edited {
                 if tag == "path" {
                     set_or_push(attrs, "d", &path_to_d_prec(&p.subpaths, precision));
                 } else if let Some(geo) = refit(tag, &p.subpaths, precision) {

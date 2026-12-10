@@ -42,26 +42,41 @@ running server and exits.
 
 ## MCP
 
-Port 3062 is the same in every project, so the server is registered once:
+Register `nib mcp` with the folder, in the project, so everyone who clones it gets it:
 
 ```sh
-claude mcp add --transport http nib-local http://127.0.0.1:3062/mcp
+claude mcp add --transport stdio --scope project nib -- npx -y @anarkisti/nib mcp src/lib/icons
 ```
 
-or, in a client's JSON config:
+or, in `.mcp.json`:
 
 ```json
-{ "mcpServers": { "nib-local": { "type": "http", "url": "http://127.0.0.1:3062/mcp" } } }
+{
+  "mcpServers": {
+    "nib": {
+      "type": "stdio",
+      "command": "npx",
+      "args": ["-y", "@anarkisti/nib", "mcp", "src/lib/icons"]
+    }
+  }
+}
 ```
 
-It draws in whichever folder holds port 3062; a second folder's nib takes another port and says so.
+`nib mcp` talks to the nib already serving that folder, on whatever port it took, and serves the
+folder itself for the session when none is running. The config names a folder rather than a
+port, so it reaches the right files in every checkout.
+
+A running nib can also be registered by its address,
+`claude mcp add --transport http nib-local http://127.0.0.1:3062/mcp`, which reaches whichever
+folder's nib holds 3062; `list_files` names the folder.
 
 ## The `.nib/` folder
 
 nib keeps what an SVG can't hold (stable ids, live booleans, the backdrop) in `.nib/models/`
-beside the files. Commit it to keep those across clones, or add `.nib/` to `.gitignore`. Deleted
-and replaced files go to `.nib/trash/` for 30 days; `.nib/.gitignore` keeps that, and the rest of
-what's local to your machine, out of git.
+beside the files. It holds only while its SVG is unchanged (an edit made outside nib, such as a
+merge or a formatter, sends nib back to the SVG), so `.nib/.gitignore` keeps it out of git, along
+with deleted and replaced files (`.nib/trash/`, 30 days) and the rest of what's local to your
+machine.
 
 ## Platforms
 

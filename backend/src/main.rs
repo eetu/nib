@@ -5,6 +5,7 @@
 //!
 //! Two ways to run: the deployed server (no subcommand), where signed-in users each get a folder
 //! of files, and `nib serve <dir>` (`local.rs`), which edits one folder on this machine.
+//! `nib mcp <dir>` (`stdio.rs`) is MCP on stdio for that folder, through its server.
 
 use std::net::SocketAddr;
 use std::path::PathBuf;
@@ -41,6 +42,7 @@ mod login;
 mod mcp;
 mod oidc;
 mod session;
+mod stdio;
 mod store;
 mod sync;
 mod tabs;
@@ -409,13 +411,28 @@ enum Cmd {
         #[arg(long)]
         dist: Option<PathBuf>,
     },
+    /// MCP on stdio for a folder: forwards to the nib serving it, or serves it for the session.
+    Mcp {
+        /// The folder to edit.
+        #[arg(default_value = ".")]
+        dir: PathBuf,
+        /// Port to serve on when no nib serves the folder yet (default 3062, or a free one).
+        #[arg(long)]
+        port: Option<u16>,
+        /// The built SPA to serve then (default: `NIB_DIST`, else ../frontend/dist).
+        #[arg(long)]
+        dist: Option<PathBuf>,
+    },
 }
 
 #[tokio::main]
 async fn main() {
-    // Logs go to stderr: `nib serve` keeps stdout for the one line its launcher reads.
+    // Logs go to stderr: stdout is `nib serve`'s one line for its launcher, and `nib mcp`'s
+    // protocol.
     tracing_subscriber::fmt()
         .with_writer(std::io::stderr)
+        // Colour only for a person: an MCP client or a launcher keeps stderr as plain text.
+        .with_ansi(std::io::IsTerminal::is_terminal(&std::io::stderr()))
         .with_env_filter(
             tracing_subscriber::EnvFilter::try_from_default_env()
                 .unwrap_or_else(|_| "nib_backend=info,tower_http=warn".into()),
@@ -424,6 +441,7 @@ async fn main() {
 
     let result = match Cli::parse().cmd {
         Some(Cmd::Serve { dir, port, dist }) => local::serve(dir, port, dist).await,
+        Some(Cmd::Mcp { dir, port, dist }) => stdio::mcp(dir, port, dist).await,
         None => serve_deployed().await,
     };
     if let Err(e) = result {

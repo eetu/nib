@@ -50,7 +50,9 @@ It runs three ways:
   is judged on.
 
 The editor starts in *advanced*; *basic* trims it to touch-up tools (Settings). Saving writes
-clean SVG: one element per line, and a rectangle you only moved stays a `<rect>`.
+clean SVG: one element per line, in the file's own indentation. A path you didn't touch keeps its
+path data as written and a rectangle you only moved stays a `<rect>`, so once a file is in that
+shape, a recolour is a one-line diff.
 
 ## Shortcuts
 
@@ -111,29 +113,45 @@ running and exits.
 
 ### Connect the model
 
-nib asks for port 3062 in every project, so the server is registered once:
+Register `nib mcp` with the folder, in the project, so everyone who clones it gets it:
 
 ```sh
-claude mcp add --transport http nib-local http://127.0.0.1:3062/mcp
+claude mcp add --transport stdio --scope project nib -- npx -y @anarkisti/nib mcp src/lib/icons
 ```
 
-or, in a client's JSON config:
+That writes `.mcp.json`:
 
 ```json
-{ "mcpServers": { "nib-local": { "type": "http", "url": "http://127.0.0.1:3062/mcp" } } }
+{
+  "mcpServers": {
+    "nib": {
+      "type": "stdio",
+      "command": "npx",
+      "args": ["-y", "@anarkisti/nib", "mcp", "src/lib/icons"]
+    }
+  }
+}
 ```
 
-The client draws in whichever folder's nib holds 3062; a second folder's nib takes another port
-and says so. Then ask for a drawing, e.g. *"draw a magnifier icon in search.svg and show it to
-me"*.
+`nib mcp` talks to the nib already serving that folder (the Vite plugin's, a `nib serve`), on
+whatever port it took, and serves the folder itself for the session when none is running, at
+`http://127.0.0.1:3062/` or the port it logs. Because the config names a folder rather than a
+port, it reaches the right files in every checkout.
+
+A nib that's already running can also be registered by its address:
+`claude mcp add --transport http nib-local http://127.0.0.1:3062/mcp`. That reaches whichever
+folder's nib holds 3062, and `list_files` names the folder so the model can tell.
+
+Then ask for a drawing, e.g. *"draw a magnifier icon in search.svg and show it to me"*.
 
 The model gets cheap text reads (`get_document`, `find`), a rendered image when it needs to see
 (`render_document`), the editor's whole op vocabulary (`apply_op`, `apply_ops`), drawing tools
 (`draw_path`, `add_shape`, `add_text`, `set_style`, `set_gradient`, `boolean_op`, `group`,
 `mirror`, …) and the file's shared undo history, and `show` puts a file on your screen.
 
-What an SVG can't hold (stable ids, live booleans, the backdrop) is kept in `.nib/models/` beside
-the files. Commit it to keep those across clones, or add `.nib/` to `.gitignore`.
+What an SVG can't hold (stable ids, live booleans, the backdrop) is kept in `.nib/models/`, which
+`.nib/.gitignore` keeps out of git: the model holds only while its SVG is unchanged, and an edit
+made outside nib (a merge, a formatter) sends nib back to the SVG.
 
 ## Self-hosting
 

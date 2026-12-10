@@ -30,6 +30,14 @@ pub const SIDECAR_SCHEMA: u32 = 1;
 /// What nib keeps beside a workspace's files.
 const NIB_DIR: &str = ".nib";
 
+/// `.nib/.gitignore`: everything in `.nib/` is this machine's.
+const GITIGNORE: &str = "# nib's model of each file is rebuilt from its SVG when missing, and holds only while\n\
+                         # the SVG is unchanged, so it stays out of git. Remove models/ to commit it anyway.\n\
+                         models/\ntrash/\ntmp/\nlock\n";
+
+/// The `.gitignore` nib wrote before 0.2.1, which left the models in git.
+const OLD_GITIGNORE: &str = "trash/\ntmp/\nlock\n";
+
 /// Folders a listing never descends into: dependencies and VCS internals hold thousands of SVGs
 /// nobody means to edit here.
 const SKIP_DIRS: [&str; 2] = ["node_modules", "target"];
@@ -194,10 +202,14 @@ impl Workspace {
         for sub in ["models", "trash", "tmp"] {
             fs::create_dir_all(root.join(NIB_DIR).join(sub))?;
         }
-        // The sidecars are worth committing beside the files; the rest is this machine's.
+        // A sidecar only holds while its SVG is byte-identical, and a merge or a formatter run
+        // changes the SVG, so committing it buys little and every save rewrites it: out of git
+        // by default. A file still holding the earlier default (which left the sidecars in) is
+        // upgraded; one somebody edited is theirs.
         let ignore = root.join(NIB_DIR).join(".gitignore");
-        if !ignore.exists() {
-            fs::write(ignore, "trash/\ntmp/\nlock\n")?;
+        let current = fs::read_to_string(&ignore).ok();
+        if current.is_none() || current.as_deref() == Some(OLD_GITIGNORE) {
+            fs::write(ignore, GITIGNORE)?;
         }
         Ok(Workspace { root })
     }
@@ -675,6 +687,24 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("nib-ws-{tag}-{}", std::process::id()));
         let _ = fs::remove_dir_all(&dir);
         Workspace::open(&dir).unwrap()
+    }
+
+    #[test]
+    fn models_stay_out_of_git_unless_the_ignore_file_was_edited() {
+        let ws = temp_ws("ignore");
+        let ignore = ws.root().join(NIB_DIR).join(".gitignore");
+        let read = || fs::read_to_string(&ignore).unwrap();
+        assert_eq!(read(), GITIGNORE);
+
+        // The earlier default, untouched: upgraded.
+        fs::write(&ignore, OLD_GITIGNORE).unwrap();
+        Workspace::open(ws.root()).unwrap();
+        assert_eq!(read(), GITIGNORE);
+
+        // Edited by someone: left alone.
+        fs::write(&ignore, "trash/\ntmp/\nlock\nexports/\n").unwrap();
+        Workspace::open(ws.root()).unwrap();
+        assert_eq!(read(), "trash/\ntmp/\nlock\nexports/\n");
     }
 
     #[test]

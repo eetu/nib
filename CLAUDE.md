@@ -69,13 +69,20 @@ Per-area detail in `frontend/CLAUDE.md`.
   `name`, never `uid`. This is the load-bearing invariant for human↔LLM co-authorship.
 - **SVG export is canonical.** SVG is an *export* format now, not the store of record, so
   `to_svg` regenerates the whole document cleanly from the model (`serialize_canonical`):
-  every element re-emitted from its tag+attrs, but **primitives kept** — a form-preserving
-  `<rect>`/`<circle>`/… stays that primitive (via `refit`), only a freeform reshape falls to
-  `<path>`. Canonical export also **re-derives the whitespace** (`serialize_tree_pretty`):
+  every element re-emitted from its tag+attrs, but **only an edited shape's geometry
+  regenerates** (`p.edited` in `reconcile_node`): an untouched path keeps its `d` as written and
+  an untouched primitive its attrs. That's sound because projection parses `d` as written, with
+  no ancestor transform folded in, so an unedited shape's attrs *are* its model geometry — and
+  it's what makes a recolour a one-line diff rather than every number in the file reformatted.
+  **Primitives kept** — a form-preserving `<rect>`/`<circle>`/… stays that primitive (via
+  `refit`), only a freeform reshape falls to `<path>`. Canonical export also **re-derives the
+  whitespace** (`serialize_tree_pretty`):
   the source's indentation rides in the tree as `Node::Text`, and structural edits
   (delete/group/reorder/move) strand it — blank lines, group children jammed on one line,
   a brought-to-front node flush against `</svg>`. So the clean export drops blank text
-  nodes and pretty-prints instead: one element per line at 2-space depth, regenerated close
+  nodes and pretty-prints instead: one element per line, indented by **the source's own unit**
+  (`indent_unit`: the whitespace after the root's first newline, tabs or spaces; two spaces
+  for a one-liner — a file re-indented on save is a whole-file diff), regenerated close
   tags, self-closing when empty (that's what keeps it a **fixed point** — re-save = same
   bytes), one trailing newline. Elements with *significant* content (`<text>`/`<tspan>`/
   `<style>`/CDATA/`xml:space="preserve"`) emit their children inline + verbatim, so nothing
@@ -595,8 +602,11 @@ client-side pro pillars, all running on the core):
     `.nib/trash` on the first write, and the open says so; an orphan sidecar whose hash matches a
     moved file is adopted; a newer schema is refused rather than downgraded. **Opening writes
     nothing.** Writes are atomic through `.nib/tmp`, SVG first then sidecar. Deleted and replaced
-    files go to `.nib/trash` (30 days); `.nib/.gitignore` keeps trash/tmp/lock out of git, so the
-    sidecars can be committed beside the files. `Files::{Local, PerUser}` is the tenancy seam:
+    files go to `.nib/trash` (30 days). `.nib/.gitignore` keeps models/trash/tmp/lock out of git:
+    a sidecar holds only while its SVG is unchanged, so a committed one goes stale at the first
+    merge or formatter run. An untouched older default (no `models/`) is rewritten; an edited one
+    is left alone, which is how a project opts in to committing them. `Files::{Local, PerUser}`
+    is the tenancy seam:
     deployed, each user gets `users/<sha256(sub)[..16]>` under `NIB_FILES` (default `files/` beside
     the database, so it lands in the same snapshotted volume). REST: `/api/me`,
     `/api/token/rotate`, `/api/files` (list/create), `/api/files/{*path}` (get → model+svg+
@@ -637,8 +647,10 @@ client-side pro pillars, all running on the core):
     token in local mode) + scoped to the caller's folder, with one open file per MCP session. File
     tools: `list_files`/`create_file`/`open_file`/**`write_file`** (a whole SVG; overwriting an
     existing file needs `replace: true` and keeps the old version in the trash, since a
-    replacement resets undo)/`rename_file`/**`delete_file`** (to the trash). Acks name the folder
-    (`Files::describe`), so the model knows *where* it drew. Then `get_document`
+    replacement resets undo)/`rename_file`/**`delete_file`** (to the trash). Acks, `list_files`
+    (`{folder, files}`) and `open_file` name the folder (`Files::describe`), so the model knows
+    *where* it drew — a client registered by address reaches whichever folder's nib holds the
+    port. Then `get_document`
     (a **cheap text outline** — one line per path: `#index`, name, bounds, fill/stroke),
     **`find`** (resolve a co-author's *name* — "the hand" — to candidate objects with #index +
     bounds so the LLM disambiguates "left or right?" instead of guessing), `get_svg`,
@@ -704,17 +716,32 @@ client-side pro pillars, all running on the core):
     sends neither and passes. Users live in an in-memory SQLite. **One server per folder**:
     `.nib/lock` is held with `File::try_lock`, and a second `serve` prints the holder's JSON line
     with `reused: true` and exits — two servers would each see the other's writes as outside
-    edits. It asks for **port 3062** (so one `claude mcp add … nib-local` works in every project)
-    and falls back to an ephemeral port, naming whoever holds 3062 via its `/status`. **stdout is
+    edits. It asks for **port 3062** (so a client registered by address usually finds it) and
+    falls back to an ephemeral port, naming whoever holds 3062 via its `/status`. **stdout is
     one JSON line** (`url`, `mcp`, `port`, `root`, `reused`) for whatever launched it; logs go to
     stderr. A `notify` watcher (250ms debounce) feeds `external_change` + the tab `files` signal.
     SIGINT/SIGTERM/SIGHUP stop it, with a 2s grace before exit, since an open tab's socket never
-    ends on its own. Plan + review: `~/.claude/plans/nib-vite-plugin.md`.
+    ends on its own. `local::{open_folder, claim, start}` are the pieces `serve` is made of, so
+    `nib mcp` runs the same server. Plan + review: `~/.claude/plans/nib-vite-plugin.md`.
+  - **`nib mcp <dir>`** (`stdio.rs`): MCP on stdio, so a committed `.mcp.json` names a *folder*
+    rather than a port — right in every checkout, and another project's nib holding 3062 can't
+    intercept it. It resolves the folder through `.nib/lock` (`local::claim`): a live holder →
+    forward to its `/mcp`; none → serve the folder in-process (`local::start`) for the session,
+    where a later `nib serve` or Vite plugin finds and shares it. It's a thin Streamable-HTTP
+    client: each stdin line is POSTed with the session id + protocol version and the JSON or SSE
+    reply written back one message per line; requests run concurrently (a render is slow), while
+    `initialize`, notifications and responses go in order. **It outlives the server it forwards
+    to** (a dev server stopping its nib): on a connection error, or a 404 for its session, it
+    re-resolves the lock, replays the cached `initialize` + `notifications/initialized` and retries
+    once. The MCP session's open file is lost then; the tools' "open a file first" error says so.
+    On stdin EOF it DELETEs the session and, serving the folder itself, waits a second so the last
+    write lands. stdout is protocol only.
   - **`@anarkisti/nib`** (`npm/`, the esbuild/biome pattern): a wrapper package (the Vite plugin
     at `/vite`, a `nib` command, the connected-mode editor in `app/`) plus one package per
     platform (`platforms/*`, `os`/`cpu`-gated optional deps) shipping the binary as `bin/nib`. The
     plugin spawns `nib serve`, reads the JSON line, redirects `/__nib[?file=…]` to it and logs the
-    MCP URL; one nib per folder is shared across a Vite restart. Versions follow the Cargo
+    MCP URL plus the `nib mcp <folder>` registration for the project; one nib per folder is shared
+    across a Vite restart. Versions follow the Cargo
     workspace (`yarn sync-version`); `release.yaml` builds the editor once, the four binaries
     (darwin on macOS runners, linux-musl via cargo-zigbuild), smokes and publishes on a `v*` tag.
     Gate: `just npm-smoke` (with `just npm-app` + `just npm-binary` first, it runs the real
