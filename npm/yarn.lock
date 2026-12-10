@@ -14,25 +14,25 @@ __metadata:
   languageName: node
   linkType: hard
 
-"@anarkisti/nib-darwin-arm64@npm:0.2.0, @anarkisti/nib-darwin-arm64@workspace:platforms/darwin-arm64":
+"@anarkisti/nib-darwin-arm64@npm:0.2.1, @anarkisti/nib-darwin-arm64@workspace:platforms/darwin-arm64":
   version: 0.0.0-use.local
   resolution: "@anarkisti/nib-darwin-arm64@workspace:platforms/darwin-arm64"
   languageName: unknown
   linkType: soft
 
-"@anarkisti/nib-darwin-x64@npm:0.2.0, @anarkisti/nib-darwin-x64@workspace:platforms/darwin-x64":
+"@anarkisti/nib-darwin-x64@npm:0.2.1, @anarkisti/nib-darwin-x64@workspace:platforms/darwin-x64":
   version: 0.0.0-use.local
   resolution: "@anarkisti/nib-darwin-x64@workspace:platforms/darwin-x64"
   languageName: unknown
   linkType: soft
 
-"@anarkisti/nib-linux-arm64@npm:0.2.0, @anarkisti/nib-linux-arm64@workspace:platforms/linux-arm64":
+"@anarkisti/nib-linux-arm64@npm:0.2.1, @anarkisti/nib-linux-arm64@workspace:platforms/linux-arm64":
   version: 0.0.0-use.local
   resolution: "@anarkisti/nib-linux-arm64@workspace:platforms/linux-arm64"
   languageName: unknown
   linkType: soft
 
-"@anarkisti/nib-linux-x64@npm:0.2.0, @anarkisti/nib-linux-x64@workspace:platforms/linux-x64":
+"@anarkisti/nib-linux-x64@npm:0.2.1, @anarkisti/nib-linux-x64@workspace:platforms/linux-x64":
   version: 0.0.0-use.local
   resolution: "@anarkisti/nib-linux-x64@workspace:platforms/linux-x64"
   languageName: unknown
@@ -43,10 +43,10 @@ __metadata:
   resolution: "@anarkisti/nib@workspace:."
   dependencies:
     "@anarkisti/biome-config": "npm:^1.1.1"
-    "@anarkisti/nib-darwin-arm64": "npm:0.2.0"
-    "@anarkisti/nib-darwin-x64": "npm:0.2.0"
-    "@anarkisti/nib-linux-arm64": "npm:0.2.0"
-    "@anarkisti/nib-linux-x64": "npm:0.2.0"
+    "@anarkisti/nib-darwin-arm64": "npm:0.2.1"
+    "@anarkisti/nib-darwin-x64": "npm:0.2.1"
+    "@anarkisti/nib-linux-arm64": "npm:0.2.1"
+    "@anarkisti/nib-linux-x64": "npm:0.2.1"
     "@biomejs/biome": "npm:2.6.10"
     "@types/node": "npm:^26.6.11"
     publint: "npm:^0.3.25"

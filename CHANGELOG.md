@@ -6,6 +6,8 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.2.1] - 2026-12-10
+
 ### Added
 
 - **`nib mcp <dir>`**, MCP on stdio for a folder: it talks to the nib serving that folder on
@@ -363,6 +365,7 @@ and exposes its editing engine to an LLM over MCP.
 - The seeded `developer` user and its `nib-dev-token` are dev-only (`NIB_DEV_AUTH`); production
   creates no default account.
 
-[Unreleased]: https://github.com/eetu/nib/compare/v0.2.0...HEAD
+[Unreleased]: https://github.com/eetu/nib/compare/v0.2.1...HEAD
+[0.2.1]: https://github.com/eetu/nib/compare/v0.2.0...v0.2.1
 [0.2.0]: https://github.com/eetu/nib/releases/tag/v0.2.0
 [0.1.0]: https://github.com/eetu/nib/releases/tag/v0.1.0

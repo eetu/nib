@@ -1,6 +1,6 @@
 {
   "name": "@anarkisti/nib-darwin-arm64",
-  "version": "0.2.0",
+  "version": "0.2.1",
   "description": "The macOS arm64 binary for @anarkisti/nib.",
   "license": "MIT",
   "repository": {
