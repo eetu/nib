@@ -7,9 +7,11 @@
 //! and `Sec-Fetch-Site`). An MCP client sends neither and passes.
 
 use std::collections::HashSet;
-use std::fs::OpenOptions;
+use std::fs::{File, OpenOptions};
+use std::future::Future;
 use std::io::{Read, Seek, Write};
 use std::path::{Path, PathBuf};
+use std::pin::Pin;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -35,29 +37,41 @@ use crate::{AppState, db};
 pub const DEFAULT_PORT: u16 = 3062;
 
 /// What `nib serve` prints on stdout — one line, for whatever launched it (the Vite plugin) — and
-/// keeps in `.nib/lock` for a second `nib serve` on the same folder to find.
+/// keeps in `.nib/lock` for a second nib on the same folder to find.
 #[derive(Serialize, Deserialize)]
-struct Announce {
-    url: String,
-    mcp: String,
-    port: u16,
-    root: String,
+pub struct Announce {
+    pub url: String,
+    pub mcp: String,
+    pub port: u16,
+    pub root: String,
     #[serde(default)]
-    reused: bool,
+    pub reused: bool,
 }
 
-pub async fn serve(dir: PathBuf, port: Option<u16>, dist: Option<PathBuf>) -> Result<(), String> {
-    let root = std::fs::canonicalize(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+/// Who holds a folder's `.nib/lock`.
+pub enum Claim {
+    /// This process, which may now serve the folder; the lock holds while the file is open.
+    Mine(File),
+    /// A running nib, and where it serves.
+    Theirs(Announce),
+}
+
+/// The folder `dir` names, opened as a workspace.
+pub fn open_folder(dir: &Path) -> Result<(PathBuf, Files), String> {
+    let root = std::fs::canonicalize(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
     if !root.is_dir() {
         return Err(format!("{} is not a folder", root.display()));
     }
     let files = Files::local(&root).map_err(|e| format!("{}: {e}", root.display()))?;
-    let Files::Local(ws) = &files else {
-        unreachable!("Files::local is local")
-    };
+    Ok((root, files))
+}
 
-    // One server per folder. Two would each think they own the files, and each would see the
-    // other's writes as edits from outside. A second `nib serve` points at the first instead.
+/// One server per folder. Two would each think they own the files, and each would see the other's
+/// writes as edits from outside, so a second nib on a folder points at the first instead.
+pub fn claim(files: &Files, root: &Path) -> Result<Claim, String> {
+    let Files::Local(ws) = files else {
+        unreachable!("a local folder")
+    };
     let mut lock = OpenOptions::new()
         .create(true)
         .truncate(false)
@@ -66,20 +80,46 @@ pub async fn serve(dir: PathBuf, port: Option<u16>, dist: Option<PathBuf>) -> Re
         .open(ws.nib_dir().join("lock"))
         .map_err(|e| format!("can't open .nib/lock: {e}"))?;
     match lock.try_lock() {
-        Ok(()) => {}
+        Ok(()) => Ok(Claim::Mine(lock)),
         Err(std::fs::TryLockError::WouldBlock) => {
             let mut held = String::new();
             let _ = lock.read_to_string(&mut held);
-            let mut theirs: Announce = serde_json::from_str(held.trim()).map_err(|_| {
-                format!("another nib is serving {} — stop it first", root.display())
-            })?;
+            serde_json::from_str(held.trim())
+                .map(Claim::Theirs)
+                .map_err(|_| format!("another nib is serving {} — stop it first", root.display()))
+        }
+        Err(std::fs::TryLockError::Error(e)) => Err(format!("can't lock .nib/lock: {e}")),
+    }
+}
+
+/// A server that is listening, and the future that runs it until it's asked to stop.
+pub type Running = Pin<Box<dyn Future<Output = Result<(), String>> + Send>>;
+
+pub async fn serve(dir: PathBuf, port: Option<u16>, dist: Option<PathBuf>) -> Result<(), String> {
+    let (root, files) = open_folder(&dir)?;
+    let lock = match claim(&files, &root)? {
+        Claim::Mine(lock) => lock,
+        Claim::Theirs(mut theirs) => {
             theirs.reused = true;
             println!("{}", serde_json::to_string(&theirs).unwrap_or_default());
             return Ok(());
         }
-        Err(std::fs::TryLockError::Error(e)) => return Err(format!("can't lock .nib/lock: {e}")),
-    }
+    };
+    let (announce, running) = start(root, files, lock, port, dist).await?;
+    println!("{}", serde_json::to_string(&announce).unwrap_or_default());
+    let _ = std::io::stdout().flush();
+    running.await
+}
 
+/// Bind and set up the server for a folder this process has claimed. Nothing is printed: stdout
+/// belongs to the caller (`serve`'s launcher line, or `nib mcp`'s protocol).
+pub async fn start(
+    root: PathBuf,
+    files: Files,
+    mut lock: File,
+    port: Option<u16>,
+    dist: Option<PathBuf>,
+) -> Result<(Announce, Running), String> {
     let listener = bind(port).await?;
     let port = listener.local_addr().map_err(|e| e.to_string())?.port();
     let announce = Announce {
@@ -102,7 +142,7 @@ pub async fn serve(dir: PathBuf, port: Option<u16>, dist: Option<PathBuf>) -> Re
     let sessions = session::new_sessions();
     session::spawn_evictor(sessions.clone());
     let tabs = Tabs::default();
-    let _watcher = watch(&root, sessions.clone(), tabs.clone(), user.id)
+    let watcher = watch(&root, sessions.clone(), tabs.clone(), user.id)
         .inspect_err(|e| tracing::warn!("not watching {}: {e}", root.display()))
         .ok();
     let state = AppState {
@@ -115,15 +155,17 @@ pub async fn serve(dir: PathBuf, port: Option<u16>, dist: Option<PathBuf>) -> Re
         cfg,
     };
 
-    println!("{line}");
-    let _ = std::io::stdout().flush();
     tracing::info!("nib on {} — editing {}", announce.url, root.display());
-    axum::serve(listener, crate::app(state))
-        .with_graceful_shutdown(stopped())
-        .await
-        .map_err(|e| e.to_string())?;
-    drop(lock);
-    Ok(())
+    let running = Box::pin(async move {
+        axum::serve(listener, crate::app(state))
+            .with_graceful_shutdown(stopped())
+            .await
+            .map_err(|e| e.to_string())?;
+        drop(watcher);
+        drop(lock);
+        Ok(())
+    });
+    Ok((announce, running))
 }
 
 /// Resolves when whatever launched nib wants it gone: ^C, or the Vite plugin's SIGTERM, or a

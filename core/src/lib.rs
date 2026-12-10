@@ -671,6 +671,67 @@ mod tests {
         assert_eq!(ed2.to_svg(), out, "canonical export is a fixed point");
     }
 
+    #[test]
+    fn a_save_changes_only_the_lines_that_changed() {
+        // A file kept in a repo shows its edits as diffs: recolouring one shape must not rewrite
+        // its neighbours' path data (relative commands, arcs) or re-indent the file.
+        let src = "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 64 64\">\n    \
+                   <path id=\"bar\" d=\"M21 9h22\"/>\n    \
+                   <path id=\"jar\" d=\"M7 7a7 7 0 0 0 7 7\"/>\n    \
+                   <rect id=\"box\" x=\"1.5\" y=\"2\" width=\"10\" height=\"10\"/>\n    \
+                   <path id=\"dot\" d=\"M30 30h4v4h-4z\" fill=\"#000\"/>\n</svg>\n";
+        let mut ed = Editor::new();
+        ed.load_source(src).unwrap();
+        assert_eq!(ed.to_svg(), src, "an untouched file saves as it was");
+        assert!(ed.apply(&Op::SetStyle {
+            path: 3,
+            key: "fill".into(),
+            value: Some("#f00".into()),
+        }));
+        let out = ed.to_svg();
+        let changed: Vec<(&str, &str)> = src
+            .lines()
+            .zip(out.lines())
+            .filter(|(a, b)| a != b)
+            .collect();
+        assert_eq!(
+            changed,
+            vec![(
+                "    <path id=\"dot\" d=\"M30 30h4v4h-4z\" fill=\"#000\"/>",
+                "    <path id=\"dot\" d=\"M30 30h4v4h-4z\" fill=\"#f00\"/>"
+            )],
+            "only the recoloured shape's line changes: {out}"
+        );
+        // A shape that moves gets regenerated geometry; the others still keep theirs.
+        assert!(ed.apply(&Op::MovePathBy {
+            path: 0,
+            dx: 1.0,
+            dy: 0.0
+        }));
+        let moved = ed.to_svg();
+        assert!(moved.contains("d=\"M 22 9 L 44 9\""), "{moved}");
+        assert!(moved.contains("d=\"M7 7a7 7 0 0 0 7 7\""), "{moved}");
+    }
+
+    #[test]
+    fn canonical_export_indents_as_the_source_did() {
+        let tabbed = "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 10 10\">\n\t<g>\n\t\t\
+                      <path d=\"M0 0h4\"/>\n\t</g>\n</svg>\n";
+        let mut ed = Editor::new();
+        ed.load_source(tabbed).unwrap();
+        assert_eq!(ed.to_svg(), tabbed, "tabs stay tabs");
+        // A one-liner has no indent to keep: two spaces.
+        ed.load_source(
+            "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 10 10\"><g><path d=\"M0 0h4\"/></g></svg>",
+        )
+        .unwrap();
+        assert_eq!(
+            ed.to_svg(),
+            "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 10 10\">\n  <g>\n    \
+             <path d=\"M0 0h4\"/>\n  </g>\n</svg>\n"
+        );
+    }
+
     /// Every line of an export, for the whitespace-hygiene assertions below.
     fn lines(svg: &str) -> Vec<&str> {
         svg.lines().collect()

@@ -3,10 +3,11 @@ import { spawn } from "node:child_process";
 
 import { APP, binaryPath } from "./binary.ts";
 
-/** `serve` without `--dist` serves the editor this package ships. */
+/** `serve` or `mcp` without `--dist` serves the editor this package ships. */
 function withEditor(args: string[]): string[] {
   const [command, ...rest] = args;
-  if (command !== "serve" || rest.some((a) => a === "--dist" || a.startsWith("--dist="))) {
+  const serves = command === "serve" || command === "mcp";
+  if (!serves || rest.some((a) => a === "--dist" || a.startsWith("--dist="))) {
     return args;
   }
   return [command, "--dist", APP, ...rest];

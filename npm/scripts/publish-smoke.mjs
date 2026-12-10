@@ -107,7 +107,7 @@ if (pids().length !== 1 || !alive(pid)) fail("a restarted dev server did not kee
 if ((await own.get("/__nib")).status !== 302) fail("/__nib did not redirect after a restart");
 await own.server.close();
 await until(() => !alive(pid), "closing the dev server left nib running");
-if (!lines.some((l) => l.includes("claude mcp add --transport http nib-local http://127.0.0.1:39999/mcp"))) {
+if (!lines.some((l) => l.includes("claude mcp add --transport stdio --scope project nib -- npx -y @anarkisti/nib mcp"))) {
   fail("no MCP line:\\n" + lines.join("\\n"));
 }
 

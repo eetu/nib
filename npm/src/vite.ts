@@ -61,13 +61,17 @@ async function announce(nib: Nib, port: number, log: Logger) {
   try {
     const at = await nib.ready;
     log.info(`  ➜  nib:     ${at.url}  (${at.root}${at.reused ? ", already running" : ""})`);
-    if (at.port === port) {
-      log.info(`  ➜  MCP:     ${at.mcp}  — once, for every project:`);
-      log.info(`              claude mcp add --transport http nib-local ${at.mcp}`);
-    } else {
+    // Named by folder, the registration is right in every checkout and finds this nib whatever
+    // port it took. Relative to where the dev server runs, which is where a client starts it.
+    const folder = path.relative(process.cwd(), at.root) || ".";
+    log.info(`  ➜  MCP:     ${at.mcp}  — for Claude Code, once in this project:`);
+    log.info(
+      `              claude mcp add --transport stdio --scope project nib -- npx -y @anarkisti/nib mcp ${folder}`,
+    );
+    if (at.port !== port) {
       log.warn(
-        `  ➜  MCP:     ${at.mcp}  — port ${port} is taken, so an MCP client registered there` +
-          " is not drawing in this folder",
+        `  ➜  port ${port} is taken, so an MCP client registered by that address is not drawing` +
+          " in this folder",
       );
     }
   } catch (e) {

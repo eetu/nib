@@ -1533,14 +1533,15 @@ pub struct FindParams {
 #[tool_router]
 impl NibMcp {
     #[tool(
-        description = "List the SVG files in the folder you're editing (path, name, modified). The paths are what every other file tool takes."
+        description = "List the SVG files in the folder you're editing (path, name, modified), and name that folder: check it's the one you mean before drawing, since another folder's nib can hold this server's address. The paths are what every other file tool takes."
     )]
     async fn list_files(&self, ctx: RequestContext<RoleServer>) -> Result<String, ErrorData> {
         let (_, ws) = self.workspace(&ctx).await?;
+        let folder = self.files.describe(&ws);
         let files = tokio::task::spawn_blocking(move || ws.list())
             .await
             .map_err(|e| bad(e.to_string()))?;
-        Ok(serde_json::to_string(&files).unwrap_or_default())
+        Ok(serde_json::json!({ "folder": folder, "files": files }).to_string())
     }
 
     #[tool(
@@ -1578,9 +1579,10 @@ impl NibMcp {
             .map_err(store_bad)?;
         let s = session::lock(&sess);
         self.set_active(&s.loc.rel);
+        let opened = format!("opened in {}\n{}", self.files.describe(&ws), outline(&s));
         Ok(match s.notice() {
-            Some(n) => format!("{}\nnote: {n}", outline(&s)),
-            None => outline(&s),
+            Some(n) => format!("{opened}\nnote: {n}"),
+            None => opened,
         })
     }
 
