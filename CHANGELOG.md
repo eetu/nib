@@ -22,6 +22,11 @@ All notable changes to this project are documented here. The format follows
 - MCP `list_files` and `open_file` name the folder they're in.
 - The Vite plugin suggests registering `nib mcp` for the project.
 
+### Fixed
+
+- A label with no font of its own renders in the browser's default font, as it does outside nib,
+  rather than in the interface's.
+
 ## [0.2.0] - 2026-12-07
 
 Four tracks since 0.1.0: documents became files in a folder (and nib can run on one of yours), the

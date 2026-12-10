@@ -1055,9 +1055,14 @@
     filter: none;
   }
 
-  /* Drawn paths use stroke: currentColor; render them in theme text colour. */
+  /* Drawn paths use stroke: currentColor; render them in theme text colour.
+     The font is the browser's default, as an SVG gets opened on its own: inherited from the app,
+     a label with no font of its own would render in the interface's web font, which no export
+     shows, and re-shape when that font finishes loading. Set here rather than on .artwork, where
+     it would override the root's own font attributes. */
   .scene {
     color: var(--halo-text-main);
+    font: initial;
   }
 
   .grid {
