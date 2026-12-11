@@ -272,6 +272,34 @@ fn subpaths_match(a: &[Subpath], b: &[Subpath]) -> bool {
         })
 }
 
+/// [`subpaths_match`] for one closed outline, whichever way it runs and wherever it starts: a
+/// mirrored rect or circle is still that primitive, drawn the other way round from another corner.
+fn same_outline(a: &[Subpath], b: &[Subpath]) -> bool {
+    if subpaths_match(a, b) {
+        return true;
+    }
+    let ([sa], [sb]) = (a, b) else {
+        return false;
+    };
+    if !sa.closed || !sb.closed || sa.nodes.len() != sb.nodes.len() {
+        return false;
+    }
+    let reversed = crate::model::path::reversed_subpath(sa);
+    [sa, &reversed].into_iter().any(|s| {
+        (0..s.nodes.len()).any(|k| {
+            let mut nodes = s.nodes.clone();
+            nodes.rotate_left(k);
+            subpaths_match(
+                &[Subpath {
+                    nodes,
+                    closed: true,
+                }],
+                b,
+            )
+        })
+    })
+}
+
 fn any_handles(sp: &Subpath) -> bool {
     sp.nodes
         .iter()
@@ -294,7 +322,7 @@ fn refit(tag: &str, subpaths: &[Subpath], precision: usize) -> Option<Vec<(Strin
                 nodes: rect_nodes(x0, y0, x1, y1, 0.0, 0.0),
                 closed: true,
             }];
-            subpaths_match(subpaths, &rebuilt).then(|| {
+            same_outline(subpaths, &rebuilt).then(|| {
                 vec![
                     ("x".into(), n(x0)),
                     ("y".into(), n(y0)),
@@ -314,7 +342,7 @@ fn refit(tag: &str, subpaths: &[Subpath], precision: usize) -> Option<Vec<(Strin
                 nodes: ellipse_nodes(cx, cy, rx, ry),
                 closed: true,
             }];
-            if !subpaths_match(subpaths, &rebuilt) {
+            if !same_outline(subpaths, &rebuilt) {
                 return None;
             }
             if tag == "circle" {
@@ -973,10 +1001,10 @@ fn newline_indent(out: &mut String, depth: usize, indent: &str) {
     }
 }
 
-/// The indent the file was written with: the whitespace that starts the root's first indented
-/// child line — two spaces, four, a tab. A file nib writes keeps the style it came in, so the
-/// first save of a hand-written SVG doesn't re-indent every line. Two spaces when the source has
-/// no indented child (a one-liner, or children flush with the root).
+/// The indent the file was written with: the whitespace that starts the root's first child line —
+/// two spaces, four, a tab, or nothing when children sit flush with the root. A file nib writes
+/// keeps the style it came in, so the first save of a hand-written SVG doesn't re-indent every
+/// line. Two spaces for a one-liner, which has no child line to go by.
 fn indent_unit(tree: &Tree) -> String {
     let Node::Element { children, .. } = &tree.root else {
         return "  ".to_string();
@@ -987,7 +1015,7 @@ fn indent_unit(tree: &Tree) -> String {
             Node::Text(s) => {
                 let (_, after) = s.rsplit_once('\n')?;
                 let uniform = after.bytes().all(|b| b == b' ') || after.bytes().all(|b| b == b'\t');
-                (!after.is_empty() && uniform).then(|| after.to_string())
+                uniform.then(|| after.to_string())
             }
             _ => None,
         })
@@ -1630,10 +1658,47 @@ impl Tree {
         group_in(&mut self.root, uids, new_uid, name)
     }
 
-    /// Dissolve the group `uid`, splicing its children into its parent in place. Returns false if
-    /// the uid isn't an element with children.
-    pub fn ungroup(&mut self, uid: &str) -> bool {
+    /// Dissolve the group `uid`, splicing its children into its parent in place. What the group
+    /// gave them goes onto each child (see [`push_down`]), so nothing moves or changes colour.
+    /// `None` if the uid isn't an element below the root.
+    pub fn ungroup(&mut self, uid: &str) -> Option<Dissolved> {
         ungroup_in(&mut self.root, uid)
+    }
+
+    /// Copy the element `uid` and its whole subtree to directly after it: one step above it, in the
+    /// same parent. The copy is `new_uid`, and its descendants' uids derive from it in document
+    /// order, so a peer replaying the op mints the same ones. Every `id` in the copy goes through
+    /// `rename`, since an SVG id names one element. Returns `(source, copy)` uid pairs for every
+    /// element copied, or `None` when `uid` is the root or isn't in the tree.
+    pub fn duplicate(
+        &mut self,
+        uid: &str,
+        new_uid: &str,
+        rename: &mut dyn FnMut(&str) -> String,
+    ) -> Option<Vec<(String, String)>> {
+        if self.root.uid() == Some(uid) {
+            return None;
+        }
+        let source = find_uid(&self.root, uid)?;
+        let mut pairs = Vec::new();
+        let mut counter = 0;
+        let copy = clone_fresh(
+            source,
+            new_uid.to_string(),
+            new_uid,
+            &mut counter,
+            rename,
+            &mut pairs,
+        );
+        insert_rel(&mut self.root, uid, copy, "after").ok()?;
+        Some(pairs)
+    }
+
+    /// Every `id` attribute in the document.
+    pub fn ids(&self) -> std::collections::HashSet<String> {
+        let mut out = std::collections::HashSet::new();
+        all_ids(&self.root, &mut out);
+        out
     }
 
     /// Detach the node `uid` and its whole subtree from the tree. Returns whether it was found.
@@ -2597,23 +2662,209 @@ fn group_in(node: &mut Node, uids: &[String], new_uid: &str, name: &str) -> bool
     false
 }
 
-fn ungroup_in(node: &mut Node, uid: &str) -> bool {
-    if let Node::Element { children, .. } = node {
-        if let Some(i) = children.iter().position(|c| c.uid() == Some(uid)) {
-            let inner = match &children[i] {
-                Node::Element { children: gc, .. } => gc.clone(),
-                _ => return false,
-            };
-            children.splice(i..=i, inner);
-            return true;
-        }
-        for c in children.iter_mut() {
-            if ungroup_in(c, uid) {
-                return true;
-            }
+/// A dissolved group: its attributes, and the elements it held.
+pub struct Dissolved {
+    pub attrs: Vec<(String, String)>,
+    pub children: Vec<String>,
+}
+
+fn ungroup_in(node: &mut Node, uid: &str) -> Option<Dissolved> {
+    let Node::Element { children, .. } = node else {
+        return None;
+    };
+    let Some(i) = children.iter().position(|c| c.uid() == Some(uid)) else {
+        return children.iter_mut().find_map(|c| ungroup_in(c, uid));
+    };
+    let Node::Element {
+        children: inner,
+        attrs: group,
+        hidden: group_hidden,
+        ..
+    } = &children[i]
+    else {
+        return None;
+    };
+    let (group, group_hidden, mut inner) = (group.clone(), *group_hidden, inner.clone());
+    let mut held = Vec::new();
+    for c in inner.iter_mut() {
+        if let Node::Element {
+            uid,
+            attrs,
+            hidden,
+            edited,
+            ..
+        } = c
+        {
+            push_down(attrs, &group);
+            *hidden |= group_hidden;
+            *edited = true;
+            held.push(uid.clone());
         }
     }
-    false
+    children.splice(i..=i, inner);
+    Some(Dissolved {
+        attrs: group,
+        children: held,
+    })
+}
+
+/// The presentation properties an element inherits from its parent.
+const INHERITED: &[&str] = &[
+    "clip-rule",
+    "color",
+    "color-interpolation",
+    "color-interpolation-filters",
+    "cursor",
+    "direction",
+    "dominant-baseline",
+    "fill",
+    "fill-opacity",
+    "fill-rule",
+    "font",
+    "font-family",
+    "font-size",
+    "font-size-adjust",
+    "font-stretch",
+    "font-style",
+    "font-variant",
+    "font-weight",
+    "image-rendering",
+    "letter-spacing",
+    "marker",
+    "marker-end",
+    "marker-mid",
+    "marker-start",
+    "paint-order",
+    "pointer-events",
+    "shape-rendering",
+    "stroke",
+    "stroke-dasharray",
+    "stroke-dashoffset",
+    "stroke-linecap",
+    "stroke-linejoin",
+    "stroke-miterlimit",
+    "stroke-opacity",
+    "stroke-width",
+    "text-anchor",
+    "text-rendering",
+    "visibility",
+    "word-spacing",
+    "writing-mode",
+];
+
+/// Give a child what its group gave it, for when the group goes away: the group's `transform`
+/// ahead of its own, each inherited property it doesn't set itself, the group's `opacity`
+/// multiplied into its own, and a `display="none"`. A `clip-path`, `mask` or `filter` applies to
+/// the group as a whole and has no exact per-child form, so it's left behind.
+pub fn push_down(child: &mut Vec<(String, String)>, group: &[(String, String)]) {
+    let group_style = parse_style_attr(group);
+    let given = |key: &str| style_or_attr(group, &group_style, key).map(str::to_string);
+    if let Some(t) = attr(group, "transform").filter(|t| !t.trim().is_empty()) {
+        let t = match attr(child, "transform").filter(|own| !own.trim().is_empty()) {
+            Some(own) => format!("{t} {own}"),
+            None => t.to_string(),
+        };
+        set_or_push(child, "transform", &t);
+    }
+    let own_style = parse_style_attr(child);
+    for key in INHERITED {
+        if style_or_attr(child, &own_style, key).is_none()
+            && let Some(v) = given(key)
+        {
+            set_or_push(child, key, &v);
+        }
+    }
+    let opacity = |v: Option<&str>| v.and_then(|v| v.trim().parse::<f64>().ok());
+    if let Some(g) = opacity(given("opacity").as_deref()).filter(|g| *g != 1.0) {
+        let own = opacity(style_or_attr(child, &own_style, "opacity")).unwrap_or(1.0);
+        let v = format!("{:.4}", g * own);
+        let v = v.trim_end_matches('0').trim_end_matches('.');
+        set_property(child, "opacity", if v.is_empty() { "0" } else { v });
+    }
+    if given("display").as_deref() == Some("none") {
+        set_property(child, "display", "none");
+    }
+}
+
+/// Set a property where it takes effect: in the inline `style` when that already declares it
+/// (CSS beats the attribute), otherwise as the attribute.
+fn set_property(attrs: &mut Vec<(String, String)>, key: &str, value: &str) {
+    if let Some((_, style)) = attrs.iter_mut().find(|(k, _)| k == "style") {
+        let decls: Vec<&str> = style.split(';').collect();
+        if decls
+            .iter()
+            .any(|d| d.split_once(':').is_some_and(|(k, _)| k.trim() == key))
+        {
+            *style = decls
+                .iter()
+                .map(|d| match d.split_once(':') {
+                    Some((k, _)) if k.trim() == key => format!("{key}:{value}"),
+                    _ => d.to_string(),
+                })
+                .collect::<Vec<_>>()
+                .join(";");
+            return;
+        }
+    }
+    set_or_push(attrs, key, value);
+}
+
+/// A deep copy of `node` as `uid` (see [`Tree::duplicate`]), recording each element's
+/// `(source, copy)` uids. Text is copied as it is, so a label keeps its words.
+fn clone_fresh(
+    node: &Node,
+    uid: String,
+    base: &str,
+    counter: &mut usize,
+    rename: &mut dyn FnMut(&str) -> String,
+    pairs: &mut Vec<(String, String)>,
+) -> Node {
+    let Node::Element {
+        uid: source,
+        tag,
+        attrs,
+        children,
+        hidden,
+        added,
+        boolean_op,
+        ..
+    } = node
+    else {
+        return node.clone();
+    };
+    pairs.push((source.clone(), uid.clone()));
+    let attrs: Vec<(String, String)> = attrs
+        .iter()
+        .map(|(k, v)| {
+            let v = if k == "id" { rename(v) } else { v.clone() };
+            (k.clone(), v)
+        })
+        .collect();
+    let children: Vec<Node> = children
+        .iter()
+        .map(|c| {
+            *counter += 1;
+            let uid = format!("{base}-{counter}");
+            clone_fresh(c, uid, base, counter, rename, pairs)
+        })
+        .collect();
+    let self_closing = children.is_empty();
+    Node::Element {
+        original_open: regen_open(tag, &attrs, self_closing),
+        original_close: if self_closing {
+            String::new()
+        } else {
+            format!("</{tag}>")
+        },
+        uid,
+        tag: tag.clone(),
+        attrs,
+        children,
+        edited: true,
+        hidden: *hidden,
+        added: *added,
+        boolean_op: boolean_op.clone(),
+    }
 }
 
 /// A UI-facing render node — the tree the canvas draws declaratively. Elements carry their tag +

@@ -513,33 +513,28 @@ fn inject_defs(out: &str, doc: &SvgDocument) -> String {
     }
 }
 
-/// Union bounds (nodes + handles) of every non-deleted path, or None if empty.
+/// Union of what every shown path draws, in document coordinates: its curves rather than their
+/// control handles (a handle past the edge draws nothing there), through any group transforms.
+/// None if empty.
 fn union_content_bounds(doc: &SvgDocument) -> Option<(f64, f64, f64, f64)> {
-    let mut min_x = f64::INFINITY;
-    let mut min_y = f64::INFINITY;
-    let mut max_x = f64::NEG_INFINITY;
-    let mut max_y = f64::NEG_INFINITY;
-    let mut any = false;
-    for p in &doc.paths {
-        if p.deleted {
-            continue;
-        }
-        for sp in &p.subpaths {
-            for n in &sp.nodes {
-                for pt in [Some(n.point), n.handle_in, n.handle_out]
-                    .into_iter()
-                    .flatten()
-                {
-                    any = true;
-                    min_x = min_x.min(pt.x);
-                    min_y = min_y.min(pt.y);
-                    max_x = max_x.max(pt.x);
-                    max_y = max_y.max(pt.y);
-                }
-            }
-        }
-    }
-    (any && max_x > min_x && max_y > min_y).then_some((min_x, min_y, max_x, max_y))
+    let frames = doc
+        .tree
+        .as_ref()
+        .map(crate::model::transform::frames)
+        .unwrap_or_default();
+    let (min_x, min_y, max_x, max_y) = doc
+        .paths
+        .iter()
+        .filter(|p| !p.deleted && !p.hidden)
+        .filter_map(|p| {
+            let m = frames
+                .get(&p.uid)
+                .copied()
+                .unwrap_or(kurbo::Affine::IDENTITY);
+            crate::model::transform::ink_bounds(&p.subpaths, m)
+        })
+        .reduce(|a, b| (a.0.min(b.0), a.1.min(b.1), a.2.max(b.2), a.3.max(b.3)))?;
+    (max_x > min_x && max_y > min_y).then_some((min_x, min_y, max_x, max_y))
 }
 
 /// The viewBox to export: the declared artboard, grown to include any content drawn outside
@@ -569,7 +564,10 @@ fn round3(n: f64) -> f64 {
     (n * 1000.0).round() / 1000.0
 }
 
-/// Rewrite the `<svg …>` opening tag's `viewBox` attribute (used only when content overflows).
+/// Rewrite the `<svg …>` opening tag's `viewBox` to `vb` (when content overflows, or a size was
+/// chosen). A `width`/`height` scales by the same ratio as the box against the one the tag
+/// declared, so the drawing keeps its size where the file is shown: a grown canvas makes the image
+/// bigger rather than everything in it smaller.
 fn rewrite_svg_viewbox(out: &str, vb: ViewBox) -> String {
     let lower = out.to_ascii_lowercase();
     let Some(start) = lower.find("<svg") else {
@@ -578,6 +576,7 @@ fn rewrite_svg_viewbox(out: &str, vb: ViewBox) -> String {
     let Some(gt) = out[start..].find('>').map(|g| start + g + 1) else {
         return out.to_string();
     };
+    let tag = &out[start..gt];
     let value = format!(
         "{} {} {} {}",
         round3(vb.min_x),
@@ -585,8 +584,64 @@ fn rewrite_svg_viewbox(out: &str, vb: ViewBox) -> String {
         round3(vb.width),
         round3(vb.height)
     );
-    let new_tag = with_attr(&out[start..gt], "viewBox", &value);
+    let mut new_tag = with_attr(tag, "viewBox", &value);
+    if let Some((w0, h0)) = declared_size(tag) {
+        new_tag = scale_length(&new_tag, "width", vb.width / w0);
+        new_tag = scale_length(&new_tag, "height", vb.height / h0);
+    }
     format!("{}{}{}", &out[..start], new_tag, &out[gt..])
+}
+
+/// The value of `key` in a tag's text.
+fn attr_in_tag<'a>(tag: &'a str, key: &str) -> Option<&'a str> {
+    let (open, close_after, _) = find_attr_value_span(tag, key)?;
+    Some(&tag[open + 1..close_after - 1])
+}
+
+/// A length's number and unit (`"720"` → 720, `""`; `"12.5mm"` → 12.5, `"mm"`).
+fn length(value: &str) -> Option<(f64, &str)> {
+    let v = value.trim();
+    let split = v
+        .find(|c: char| c.is_ascii_alphabetic() || c == '%')
+        .unwrap_or(v.len());
+    let n: f64 = v[..split].trim().parse().ok()?;
+    Some((n, &v[split..]))
+}
+
+/// The user-space size the `<svg>` tag declares: its viewBox, else a width and height in pixels
+/// (which are user units when there's no viewBox).
+fn declared_size(tag: &str) -> Option<(f64, f64)> {
+    let size = match attr_in_tag(tag, "viewBox") {
+        Some(vb) => {
+            let n: Vec<f64> = vb
+                .split(|c: char| c.is_ascii_whitespace() || c == ',')
+                .filter(|s| !s.is_empty())
+                .map(str::parse)
+                .collect::<Result<_, _>>()
+                .ok()?;
+            (n.len() == 4).then(|| (n[2], n[3]))?
+        }
+        None => {
+            let px = |key| {
+                let (n, unit) = length(attr_in_tag(tag, key)?)?;
+                (unit.is_empty() || unit == "px").then_some(n)
+            };
+            (px("width")?, px("height")?)
+        }
+    };
+    (size.0 > 0.0 && size.1 > 0.0).then_some(size)
+}
+
+/// Scale a `width`/`height` attribute by `ratio`, keeping its unit. A percentage is relative to
+/// whatever holds the image, not to the drawing, so it stays.
+fn scale_length(tag: &str, key: &str, ratio: f64) -> String {
+    let Some((n, unit)) = attr_in_tag(tag, key).and_then(length) else {
+        return tag.to_string();
+    };
+    if unit == "%" || (ratio - 1.0).abs() < 1e-9 || !ratio.is_finite() {
+        return tag.to_string();
+    }
+    with_attr(tag, key, &format!("{}{unit}", round3(n * ratio)))
 }
 
 /// Serialize the document to SVG at the TS default precision (3).

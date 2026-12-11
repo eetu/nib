@@ -73,6 +73,11 @@ export type PathElement = {
    *  the shape was turned; bounds measured in the frame it names give the box its own axes. An
    *  editor annotation like `locked`: never exported to SVG. */
   boxAngle?: number;
+  /** Client-side only, on a shape inside a transformed group: its geometry in its own
+   *  coordinates, which is what the canvas draws inside that group. `subpaths` and `boxAngle` are
+   *  then the document's view of it, which everything else (hit-testing, the overlay, snapping,
+   *  ops) works in. */
+  ownSubpaths?: Subpath[];
 };
 
 export type ViewBox = {

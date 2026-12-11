@@ -81,8 +81,9 @@ Per-area detail in `frontend/CLAUDE.md`.
   (delete/group/reorder/move) strand it — blank lines, group children jammed on one line,
   a brought-to-front node flush against `</svg>`. So the clean export drops blank text
   nodes and pretty-prints instead: one element per line, indented by **the source's own unit**
-  (`indent_unit`: the whitespace after the root's first newline, tabs or spaces; two spaces
-  for a one-liner — a file re-indented on save is a whole-file diff), regenerated close
+  (`indent_unit`: the whitespace after the root's first newline, tabs or spaces, or nothing when
+  the children sit at column 0; two spaces only for a one-liner — a file re-indented on save is a
+  whole-file diff), regenerated close
   tags, self-closing when empty (that's what keeps it a **fixed point** — re-save = same
   bytes), one trailing newline. Elements with *significant* content (`<text>`/`<tspan>`/
   `<style>`/CDATA/`xml:space="preserve"`) emit their children inline + verbatim, so nothing
@@ -169,10 +170,39 @@ Per-area detail in `frontend/CLAUDE.md`.
   escaped, wrong for a size someone picked, since cropping is the entire point of setting a
   smaller canvas. So an explicit size exports verbatim and the net is off; it also always rewrites
   the emitted attribute, because then the declared box *is* the computed one and the only stale
-  copy left is in the source text.
+  copy left is in the source text. Growth measures **ink** (tight curve bounds through each
+  shape's frame, hidden/deleted skipped), not control handles, which routinely overshoot a curve.
+  Either way **`width`/`height` scale with the box** (by new over declared, keeping the unit, `%`
+  left alone): a viewBox that grows under a fixed width renders the same drawing smaller.
 - **Two coordinate systems in the canvas.** Artwork is drawn in a scaled `<g>`
   (document units); the editing overlay is drawn in screen space so handles stay
   a constant pixel size at any zoom. `viewport.toScreen/toDoc` bridge them.
+- **A shape keeps its own coordinates; whatever edits it speaks the document's**
+  (`core/src/model/transform.rs`). A path inside `<g transform="translate(…) scale(4.4)">` holds
+  its geometry as written, which is what keeps an edit a one-line diff, so its **frame** (every
+  ancestor's `transform` composed with its own; `<defs>` and the root skipped) maps it to where
+  it's drawn. Ops carry **document** coordinates and `ops::apply` `localize`s the
+  coordinate-carrying ones into the shape's frame before the reducer: a rotation stays a rotation
+  under a conformal frame, scale/flip stay themselves under an axis-aligned one, anything else
+  becomes a conjugated `AffinePath`, and a `box_angle` is turned (and mirrored) across too. Doing
+  it in the core is what makes peers and MCP right for free: they replay the same op through the
+  same frame. Readers get a document-space view — `state().framedPaths` → the store's `doc`
+  (`shownAsDrawn`, keeping `ownSubpaths` for the canvas, which draws inside the group that applies
+  the rest) while `#coreDoc`, the core's own, is what persists; MCP reads through `shown()`
+  (`document_view`). Core code reading `doc.paths` sees **own** coordinates: use
+  `framed_paths`/`ink_bounds` for where a shape is drawn.
+  **Structural ops keep the drawing as it was**, since a group gives its children both a frame and
+  the presentation they inherit. `UngroupNode` hands each child the group's `transform`, every
+  inherited property it doesn't set itself, and its opacity (`tree::push_down`); a `clip-path`,
+  `mask` or `filter` has no exact per-child form and is lost. `MoveTreeNode` across frames gives the
+  node the difference as its own `transform` (`compose_transform`, written as plainly as it reads,
+  and removed when it cancels). `DuplicateNode` copies a subtree to just above its source, in the
+  same parent, and places it through a document-space matrix: baked into a shape, ahead of anything
+  else's `transform`. That's what keeps a copy of the jar's dot the jar's size and stroke; a copy
+  added at the root would be neither. One trap: **a drawn path's attributes are the model's**
+  (`PathElement.attributes`, regenerated over its element on export), so anything that writes an
+  attribute onto its tree node has to write it there too (`set_node_transform`); an imported
+  shape's are re-read from its element on every re-projection.
 - **Tools are a pluggable seam** (`frontend/src/lib/tools`): each is
   `{ id, cursor, begin() → DragSession?, hover?() }`. Add a tool = add a module +
   registry entry; the rail groups them (`ToolRail`: select · create · transform · nodes) so
@@ -292,8 +322,9 @@ Per-area detail in `frontend/CLAUDE.md`.
   undo step, Escape abandons. It resolves the target through `selectedElementUid`, not
   `e.target`: pointerdown captures the pointer on the `<svg>`, which retargets the
   compatibility mouse events so the double-click never reports the `<text>` itself.
-  A `<text>` with element children (tspans) stays Inspector-only — a single string
-  would silently flatten that structure.
+  A `<text>` with element children (tspans) stays Inspector-only, where it gets **a field per
+  tspan** (`SetNodeText` on that tspan's uid; text between tspans shows read-only) — a single
+  string would silently flatten that structure.
 - **Text converts to outlines** (`TextToPath {uid,d}`) — the escape hatch out of the
   previous bullet's limits: a label carries no anchor geometry, so it can't be node-edited,
   boolean'd or offset, and it renders wrong wherever the font is missing. Converting replaces
@@ -406,7 +437,8 @@ Per-area detail in `frontend/CLAUDE.md`.
 - **Editing conveniences** live in the `+page` keyboard handler + the select
   tool: shift-drag axis-locks (nodes/handles/whole-shape), arrows nudge the
   selection (shift ×10), ⌘C/V/X/D copy/paste/cut/duplicate (an internal
-  `#clipboard`; pastes are `added` paths offset +10,+10), Delete removes the
+  `#clipboard`; pastes are `added` paths offset +10,+10 at the root, while a duplicate is a
+  `DuplicateNode` of each selected shape, group or label, +10,+10 beside it), Delete removes the
   selected node or path. Esc keeps the tool and steps out one rung at a time: cancel the
   drag → release a borrowed tool → finish the pen path → leave node edit → deselect.
 - **The shell has three regions, by role** (halo-interaction's layout): **navigate** on the left
@@ -651,7 +683,9 @@ client-side pro pillars, all running on the core):
     (`{folder, files}`) and `open_file` name the folder (`Files::describe`), so the model knows
     *where* it drew — a client registered by address reaches whichever folder's nib holds the
     port. Then `get_document`
-    (a **cheap text outline** — one line per path: `#index`, name, bounds, fill/stroke),
+    (a **cheap text outline** — one line per path: `#index`, name, bounds, fill/stroke; every
+    report and computed op is in **document coordinates**, read through `shown()`, so a shape in
+    a scaled group is reported where it's drawn),
     **`find`** (resolve a co-author's *name* — "the hand" — to candidate objects with #index +
     bounds so the LLM disambiguates "left or right?" instead of guessing), `get_svg`,
     **`render_document`** (rasterize to a PNG via `resvg` + return it as an **image** so the LLM can
@@ -667,7 +701,9 @@ client-side pro pillars, all running on the core):
     **Transform + history:** **`scale`** (a real `ScalePath` core op, so the browser gets numeric
     resize too — uniform `factor`, per-axis, or just `toWidth`/`toHeight`), **`move`** (dx/dy or
     `toX`/`toY` to place the centre), **`mirror`** (copy + flip about a line in one call, renaming
-    left↔right — the symmetric-half move), **`measure`** (a shape's *own* box: width, height, tilt,
+    left↔right — the symmetric-half move; like `duplicate` it's `DuplicateNode`, so each copy lands
+    just above its original in the same group, and a named group is copied whole rather than
+    shape by shape), **`measure`** (a shape's *own* box: width, height, tilt,
     centre and four corners — and it reads the tilt back out of **rectangle geometry** when
     `box_angle` is absent, which it is on anything rotated before nib recorded it, so placing work
     inside an imported tilted frame stops being hand-trig), **`apply_ops`** (a batch, so a scene is

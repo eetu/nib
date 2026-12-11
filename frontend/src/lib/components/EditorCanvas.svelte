@@ -947,7 +947,12 @@
           <!-- editable shape: drawn from the model (live geometry) in true z-order, keeping the
                source element's class/transform/fill=url(#…)/… so gradients + CSS survive -->
           {#if shapeVisible(p)}
-            <path {...shapeAttrs(n.attrs, p)} d={pathToD(p.subpaths)} data-uid={n.uid} />
+            <!-- in its own coordinates: the group it sits in applies the rest -->
+            <path
+              {...shapeAttrs(n.attrs, p)}
+              d={pathToD(p.ownSubpaths ?? p.subpaths)}
+              data-uid={n.uid}
+            />
           {/if}
         {:else}
           <!-- opaque element (g / defs / text / image / …): rendered verbatim from the tree.

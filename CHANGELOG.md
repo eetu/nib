@@ -6,6 +6,29 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+### Changed
+
+- **A canvas that grows keeps the drawing its size.** When export widens the viewBox to fit a
+  shape past the edge, `width`/`height` grow with it; setting the canvas size scales them too.
+- The edge check measures what's drawn, through group transforms, so a control handle past the
+  edge grows nothing.
+- **A copy lands beside its original.** Duplicating (⌘D, MCP `duplicate` and `mirror`) puts each
+  copy just above its original in the same group, so it's drawn and styled the same; a selected or
+  named group is copied whole. ⌘D also copies a selected label.
+
+### Fixed
+
+- **Shapes inside a transformed group** (`<g transform="translate(…) scale(…)">`) are picked,
+  boxed, dragged and node-edited where they're drawn, and MCP reports and moves them in the
+  document's coordinates. The file keeps the group's transform.
+- Ungrouping keeps the shapes where they were and as they looked: each takes over the group's
+  transform and the style it inherited.
+- Dragging a layer into or out of a transformed group keeps it where it's drawn.
+- A flipped or mirrored rect or circle stays a `<rect>` or `<circle>` in the file.
+- Grouping, reordering or moving a shape keeps it locked, and keeps its box turned.
+- A label made of tspans gets a field per tspan in the Inspector; editing one keeps the others.
+- A file whose elements start at column 0 stays that way on save.
+
 ## [0.2.1] - 2026-12-10
 
 ### Added

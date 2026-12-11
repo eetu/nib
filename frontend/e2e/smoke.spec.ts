@@ -1,4 +1,4 @@
-import { existsSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 
 import { expect, type Locator, test } from "@playwright/test";
 
@@ -3549,4 +3549,168 @@ test("a document keeps the backdrop it is meant to be seen on, out of its svg", 
     "aria-pressed",
     "false",
   );
+});
+
+// A shape inside `<g transform>` is drawn by the browser through that transform while the model
+// keeps its own coordinates. The canvas has to pick it, frame it and drag it where it's drawn, and
+// the file has to move it by what the drag moved on screen.
+test("a shape inside a transformed group is picked and dragged where it's drawn", async ({
+  page,
+}) => {
+  const svg = readFileSync(
+    new URL("../../core/tests/fixtures/umpio-flush.svg", import.meta.url),
+    "utf8",
+  );
+  await page.goto("/");
+  await expect(page.locator("html")).toHaveAttribute("data-core-version", /\d+\.\d+\.\d+/, {
+    timeout: 30_000,
+  });
+  await page.locator("header").getByRole("button", { name: "paste svg", exact: true }).click();
+  await page.locator("textarea").fill(svg);
+  await page.keyboard.press("Meta+Enter");
+  await page.keyboard.press("v");
+
+  // The orange dot: a 7-radius circle at (32, 38) inside translate(219.2 -11) scale(4.4).
+  const dot = page.locator('svg.canvas g.artwork path[fill="#f78f08"]');
+  const rectOf = () => dot.evaluate((el) => el.getBoundingClientRect().toJSON());
+  const before = await rectOf();
+  const centre = { x: before.x + before.width / 2, y: before.y + before.height / 2 };
+
+  // A click there selects the jar (its group), and the box sits around what's drawn.
+  await page.mouse.click(centre.x, centre.y);
+  const box = page.locator("svg.canvas g.overlay polygon.sel-box");
+  await expect(box).toBeAttached();
+  const corners = await box.evaluate((el) => el.getBoundingClientRect().toJSON());
+  expect(corners.x).toBeLessThan(before.x);
+  expect(corners.x + corners.width).toBeGreaterThan(before.x + before.width);
+  expect(corners.y).toBeLessThan(before.y);
+  expect(corners.y + corners.height).toBeGreaterThan(before.y + before.height);
+
+  // Dragging it moves the drawing with the cursor.
+  await page.mouse.move(centre.x, centre.y);
+  await page.mouse.down();
+  await page.mouse.move(centre.x + 60, centre.y, { steps: 6 });
+  await page.mouse.up();
+  const after = await rectOf();
+  const moved = after.x - before.x;
+  expect(moved).toBeGreaterThan(40);
+  expect(Math.abs(after.y - before.y)).toBeLessThan(1);
+
+  // Double-clicking drills in to the nodes, drawn on the outlines: the dot's four sit at the
+  // middles of its edges.
+  await page.mouse.dblclick(after.x + after.width / 2, after.y + after.height / 2);
+  const anchors = await page.locator("svg.canvas g.overlay .anchor").evaluateAll((els) =>
+    els.map((el) => {
+      const r = el.getBoundingClientRect();
+      return { x: r.x + r.width / 2, y: r.y + r.height / 2 };
+    }),
+  );
+  const [mx, my] = [after.x + after.width / 2, after.y + after.height / 2];
+  for (const [x, y] of [
+    [after.x, my],
+    [after.x + after.width, my],
+    [mx, after.y],
+    [mx, after.y + after.height],
+  ]) {
+    expect(
+      anchors.some((a) => Math.hypot(a.x - x, a.y - y) < 1.5),
+      `an anchor at ${x},${y}`,
+    ).toBe(true);
+  }
+
+  // In the file, the move is in the group's units: one of them is the dot's width over 14.
+  await page.keyboard.press("Escape");
+  await page.getByRole("button", { name: "source" }).click();
+  const src = await page.locator(".sourceview textarea").inputValue();
+  expect(src).toContain('transform="translate(219.2 -11.0) scale(4.4)"');
+  const cx = Number(/<circle cx="([\d.]+)"/.exec(src)?.[1]);
+  expect(cx).toBeCloseTo(32 + (moved * 14) / before.width, 1);
+});
+
+// The jar's group scales by 4.4 and gives its shapes their grey stroke: a copy made anywhere else
+// would come out a fifth of the size and unstroked.
+test("a copy lands in the group its original is in", async ({ page }) => {
+  const svg = readFileSync(
+    new URL("../../core/tests/fixtures/umpio-flush.svg", import.meta.url),
+    "utf8",
+  );
+  await page.goto("/");
+  await expect(page.locator("html")).toHaveAttribute("data-core-version", /\d+\.\d+\.\d+/, {
+    timeout: 30_000,
+  });
+  await page.locator("header").getByRole("button", { name: "paste svg", exact: true }).click();
+  await page.locator("textarea").fill(svg);
+  await page.keyboard.press("Meta+Enter");
+  await page.keyboard.press("v");
+
+  const dots = page.locator('svg.canvas g.artwork path[fill="#f78f08"]');
+  const r = await dots.first().evaluate((el) => el.getBoundingClientRect().toJSON());
+  const [x, y] = [r.x + r.width / 2, r.y + r.height / 2];
+
+  // The dot alone: drill in, step back out to the shape, duplicate.
+  await page.mouse.dblclick(x, y);
+  await page.keyboard.press("Escape");
+  await page.keyboard.press("Meta+d");
+  await expect(dots).toHaveCount(2);
+
+  // A click on the jar selects its group, and the copy of that is the whole jar.
+  await page.keyboard.press("Escape");
+  await page.mouse.click(x, y);
+  await page.keyboard.press("Meta+d");
+  await expect(dots).toHaveCount(4);
+
+  await page.getByRole("button", { name: "source" }).click();
+  const src = await page.locator(".sourceview textarea").inputValue();
+  // Ten units on screen is 10 / 4.4 of the jar's own.
+  expect(src).toContain(
+    '<circle cx="32" cy="38" r="7" fill="#f78f08" stroke="none"/>\n' +
+      '<circle cx="34.273" cy="40.273" r="7" fill="#f78f08" stroke="none"/>\n</g>',
+  );
+  expect(src).toContain('<g transform="translate(229.2 -1) scale(4.4)" stroke="#525252"');
+});
+
+// A label made of tspans (two weights, three colours) is edited a tspan at a time: one string for
+// the whole label would replace them all, and their styles with them.
+test("a tspan label's words are edited a tspan at a time", async ({ page }) => {
+  const svg = readFileSync(
+    new URL("../../core/tests/fixtures/umpio-flush.svg", import.meta.url),
+    "utf8",
+  );
+  await page.goto("/");
+  await expect(page.locator("html")).toHaveAttribute("data-core-version", /\d+\.\d+\.\d+/, {
+    timeout: 30_000,
+  });
+  await page.locator("header").getByRole("button", { name: "paste svg", exact: true }).click();
+  await page.locator("textarea").fill(svg);
+  await page.keyboard.press("Meta+Enter");
+  await page.keyboard.press("v");
+
+  // Select the tagline by clicking one of its glyphs.
+  const label = page.locator("svg.canvas text[data-uid]");
+  const rect = await label.evaluate((el) => el.getBoundingClientRect().toJSON());
+  const ink = await page.evaluate((r) => {
+    for (let fy = 0.3; fy < 0.9; fy += 0.1)
+      for (let fx = 0.05; fx < 0.95; fx += 0.02) {
+        const x = r.x + r.width * fx;
+        const y = r.y + r.height * fy;
+        if (document.elementFromPoint(x, y)?.closest("text[data-uid]")) return { x, y };
+      }
+    return null;
+  }, rect);
+  if (!ink) throw new Error("no point on the label's glyphs");
+  await page.mouse.click(ink.x, ink.y);
+
+  await expect(page.getByRole("textbox", { name: "tspan 1 text" })).toHaveValue(
+    "what happens in umpio stays in ",
+  );
+  const second = page.getByRole("textbox", { name: "tspan 2 text" });
+  await expect(second).toHaveValue("umpio");
+  await second.fill("nib");
+  await second.press("Enter");
+
+  await page.getByRole("button", { name: "source" }).click();
+  const src = await page.locator(".sourceview textarea").inputValue();
+  expect(src).toContain('<tspan font-weight="600" fill="#525252">nib</tspan>');
+  expect(src).toContain('<tspan font-weight="400" fill="#767676">what happens in umpio stays in');
+  expect(src).toContain('<tspan font-weight="600" fill="#f78f08">.</tspan>');
 });

@@ -306,11 +306,17 @@ fn tail(s: &FileSession) -> (usize, String) {
         .unwrap_or((0, String::new()))
 }
 
+/// The open document as it's drawn: a shape inside a transformed group in document coordinates,
+/// which is what every reply reports and every op takes (see `nib_core::model::transform`).
+fn shown(editor: &nib_core::Editor) -> Option<SvgDocument> {
+    editor.doc().map(nib_core::model::transform::document_view)
+}
+
 /// A cheap TEXT digest of the open document — viewBox + one line per live path (#index, name, rough
 /// bounds, fill/stroke, node count). What an LLM needs to plan edits, an order of magnitude cheaper
 /// than echoing verbose JSON. Names are echoed back so descriptive naming pays off on the next edit.
 fn outline(s: &FileSession) -> String {
-    let Some(doc) = s.editor.doc() else {
+    let Some(doc) = &shown(&s.editor) else {
         return "no document open".to_string();
     };
     let vb = &doc.view_box;
@@ -531,18 +537,105 @@ fn resolve_targets(
     Ok(listed)
 }
 
-/// A mirrored shape's name: `crab-claw-left` → `crab-claw-right`. Falls back to a suffix, because
-/// a name that doesn't say a side has no opposite to swap to.
-fn mirrored_name(id: &str) -> String {
-    for (a, b) in [("left", "right"), ("right", "left")] {
-        if id.contains(a) {
-            return id.replace(a, b);
+/// What a copy is made of, as tree uids in document order: a named group whole, each shape by
+/// itself, and nothing that's inside another of them, since that one's copy already carries it.
+fn copy_sources(
+    doc: &SvgDocument,
+    index: Option<usize>,
+    indices: Option<&[usize]>,
+    name: Option<&str>,
+) -> Result<Vec<String>, ErrorData> {
+    let mut uids: Vec<String> = match name.map(str::trim).filter(|n| !n.is_empty()) {
+        Some(n) => {
+            let mut v: Vec<String> = doc
+                .paths
+                .iter()
+                .filter(|p| !p.deleted && p.id.eq_ignore_ascii_case(n))
+                .map(|p| p.uid.clone())
+                .collect();
+            v.extend(uids_by_id(doc, n));
+            v
         }
+        None => resolve_targets(doc, index, indices, None)?
+            .into_iter()
+            .map(|i| doc.paths[i].uid.clone())
+            .collect(),
+    };
+    uids.retain(|u| !u.is_empty());
+    let mut seen = std::collections::HashSet::new();
+    uids.retain(|u| seen.insert(u.clone()));
+    let roots = doc
+        .tree
+        .as_ref()
+        .map(|t| t.render_children())
+        .unwrap_or_default();
+    let inside: std::collections::HashSet<String> = uids
+        .iter()
+        .filter_map(|u| find_render_node(&roots, u))
+        .flat_map(|n| {
+            let mut v = Vec::new();
+            collect_part_uids(n, &mut v);
+            v
+        })
+        .collect();
+    uids.retain(|u| !inside.contains(u));
+    if uids.is_empty() {
+        return Err(bad(format!(
+            "no shape or group named \"{}\" — call find or get_document",
+            name.unwrap_or_default()
+        )));
     }
-    if id.is_empty() {
-        return "mirrored".into();
-    }
-    format!("{id}-mirrored")
+    Ok(uids)
+}
+
+/// The copies `duplicate` and `mirror` made, as a reply names them: `#4 "dot-copy"` for a shape,
+/// `"jar-copy" (4 shapes)` for a group.
+fn describe_copies(doc: &SvgDocument, uids: &[String]) -> String {
+    let named = |uid: &str| {
+        let roots = doc.tree.as_ref()?.render_children();
+        match find_render_node(&roots, uid)? {
+            RenderNode::Element { attrs, .. } => attrs.get("id").cloned(),
+            _ => None,
+        }
+    };
+    uids.iter()
+        .map(|u| match doc.paths.iter().position(|p| &p.uid == u) {
+            Some(i) => format!("#{i} \"{}\"", doc.paths[i].id),
+            None => format!(
+                "\"{}\" ({} shapes)",
+                named(u).unwrap_or_else(|| "group".into()),
+                node_path_indices(doc, u).len()
+            ),
+        })
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
+/// The `duplicateNode` ops that copy `sources`, each through `m`, with the uids they'll have.
+fn copy_ops(
+    sources: &[String],
+    new_name: Option<&str>,
+    m: Option<[f64; 6]>,
+) -> (Vec<serde_json::Value>, Vec<String>) {
+    let many = sources.len() > 1;
+    sources
+        .iter()
+        .enumerate()
+        .map(|(n, uid)| {
+            let copy = nib_core::model::tree::new_id();
+            let name = new_name.map(|b| {
+                if many {
+                    format!("{b}-{}", n + 1)
+                } else {
+                    b.to_string()
+                }
+            });
+            (
+                json!({ "type": "duplicateNode", "uid": uid, "newUid": copy, "name": name, "m": m }),
+                copy,
+            )
+        })
+        .unzip()
 }
 
 /// The tilt to measure a selection in, and where that tilt came from.
@@ -840,7 +933,7 @@ fn affine_ops(
     cy: Option<f64>,
 ) -> Result<(Vec<serde_json::Value>, Vec<usize>), ErrorData> {
     let s = session::lock(sess);
-    let doc = s.editor.doc().ok_or_else(|| bad("no document"))?;
+    let doc = &shown(&s.editor).ok_or_else(|| bad("no document"))?;
     let targets = resolve_targets(doc, index, indices, name)?;
     let (bx, by, bw, bh) =
         union_bounds(doc, &targets, 0.0).ok_or_else(|| bad("nothing there to measure"))?;
@@ -1719,7 +1812,7 @@ impl NibMcp {
             return Err(bad("find needs a non-empty name"));
         }
         let s = session::lock(&sess);
-        let doc = s.editor.doc().ok_or_else(|| bad("no document"))?;
+        let doc = &shown(&s.editor).ok_or_else(|| bad("no document"))?;
         let matches = find_by_name(doc, &p.name);
         Ok(json!({ "query": p.name, "count": matches.len(), "matches": matches }).to_string())
     }
@@ -1747,7 +1840,7 @@ impl NibMcp {
         let (svg, backdrop, region) = {
             let s = session::lock(&sess);
             let svg = s.editor.to_svg();
-            let doc = s.editor.doc().ok_or_else(|| bad("no document"))?;
+            let doc = &shown(&s.editor).ok_or_else(|| bad("no document"))?;
             let backdrop = doc.backdrop.clone();
             // The rendered tree's origin is the viewBox origin, so a caller's viewBox coordinates
             // shift by it before they mean pixels.
@@ -1919,7 +2012,7 @@ impl NibMcp {
         let sess = self.active_session(&user).await?;
         let (ops, sx, sy, n) = {
             let s = session::lock(&sess);
-            let doc = s.editor.doc().ok_or_else(|| bad("no document"))?;
+            let doc = &shown(&s.editor).ok_or_else(|| bad("no document"))?;
             let targets = resolve_targets(doc, p.index, p.indices.as_deref(), p.name.as_deref())?;
             let (bx, by, bw, bh) =
                 union_bounds(doc, &targets, 0.0).ok_or_else(|| bad("nothing there to measure"))?;
@@ -2066,7 +2159,7 @@ impl NibMcp {
         // resolves to nothing is reported before the document changes.
         let (ops, what) = {
             let s = session::lock(&sess);
-            let doc = s.editor.doc().ok_or_else(|| bad("no document"))?;
+            let doc = &shown(&s.editor).ok_or_else(|| bad("no document"))?;
             match p.name.as_deref().map(str::trim).filter(|n| !n.is_empty()) {
                 Some(n) => {
                     let mut uids = node_uids_for_name(doc, n);
@@ -2131,7 +2224,7 @@ impl NibMcp {
         let sess = self.active_session(&user).await?;
         let (ops, dx, dy, n) = {
             let s = session::lock(&sess);
-            let doc = s.editor.doc().ok_or_else(|| bad("no document"))?;
+            let doc = &shown(&s.editor).ok_or_else(|| bad("no document"))?;
             let targets = resolve_targets(doc, p.index, p.indices.as_deref(), p.name.as_deref())?;
             let (bx, by, bw, bh) =
                 union_bounds(doc, &targets, 0.0).ok_or_else(|| bad("nothing there to measure"))?;
@@ -2170,7 +2263,7 @@ impl NibMcp {
     }
 
     #[tool(
-        description = "Copy and mirror in one call — the symmetric-half move. Duplicates the target(s), then flips the copies about a cx/cy line, so a left claw becomes a right one that matches exactly. Copies are renamed by swapping left↔right in the source name where it says so. Building the second half by authoring mirrored coordinates is what this replaces."
+        description = "Copy and mirror in one call — the symmetric-half move. Duplicates the target(s), then flips the copies about a cx/cy line, so a left claw becomes a right one that matches exactly. Each copy lands just above its original, in the same group; a named group is mirrored whole, as a group. Copies are renamed by swapping left↔right in the source name where it says so. Building the second half by authoring mirrored coordinates is what this replaces."
     )]
     async fn mirror(
         &self,
@@ -2181,56 +2274,41 @@ impl NibMcp {
         let sess = self.active_session(&user).await?;
         let a = p.axis.as_deref().unwrap_or("horizontal").to_lowercase();
         let horizontal = !(a.starts_with('v') || a == "y");
-        let (ops, count, first) = {
+        let (ops, copies) = {
             let s = session::lock(&sess);
-            let doc = s.editor.doc().ok_or_else(|| bad("no document"))?;
+            let doc = &shown(&s.editor).ok_or_else(|| bad("no document"))?;
             let targets = resolve_targets(doc, p.index, p.indices.as_deref(), p.name.as_deref())?;
             let (bx, by, bw, bh) =
                 union_bounds(doc, &targets, 0.0).ok_or_else(|| bad("nothing there to measure"))?;
             let cx = p.cx.unwrap_or(bx + bw / 2.0);
             let cy = p.cy.unwrap_or(by + bh / 2.0);
-            let first = doc.paths.len();
-            let mut ops = Vec::new();
-            for (n, i) in targets.iter().enumerate() {
-                let src = &doc.paths[*i];
-                // Mirror the geometry as it is copied — one op per shape instead of a copy
-                // followed by a flip, so an interrupted call can't leave a stack of unflipped
-                // duplicates sitting exactly on top of the originals.
-                let subpaths = if horizontal {
-                    nib_core::model::geometry::flip_subpaths(&src.subpaths, cx, cy, true)
-                } else {
-                    nib_core::model::geometry::flip_subpaths(&src.subpaths, cx, cy, false)
-                };
-                let mut attrs = src.attributes.clone().unwrap_or_default();
-                if let Some(over) = &src.style_override {
-                    for (k, v) in over {
-                        attrs.insert(k.clone(), v.clone());
-                    }
-                }
-                let id = match &p.new_name {
-                    Some(base) if targets.len() > 1 => format!("{base}-{}", n + 1),
-                    Some(base) => base.clone(),
-                    None => mirrored_name(&src.id),
-                };
-                ops.push(
-                    json!({ "type": "addPath", "id": id, "subpaths": subpaths, "attributes": attrs }),
-                );
+            if !cx.is_finite() || !cy.is_finite() {
+                return Err(bad("cx/cy must be finite"));
             }
-            (ops, targets.len(), first)
+            // Each copy is made already flipped, so an interrupted call can't leave unflipped
+            // duplicates sitting exactly on top of the originals.
+            let m = if horizontal {
+                [-1.0, 0.0, 0.0, 1.0, 2.0 * cx, 0.0]
+            } else {
+                [1.0, 0.0, 0.0, -1.0, 0.0, 2.0 * cy]
+            };
+            let sources = copy_sources(doc, p.index, p.indices.as_deref(), p.name.as_deref())?;
+            copy_ops(&sources, p.new_name.as_deref(), Some(m))
         };
         let applied = session::apply_ops(&sess, ops, "mcp").map_err(bad)?;
         if applied == 0 {
             return Err(bad("nothing was mirrored"));
         }
         let s = session::lock(&sess);
+        let doc = &shown(&s.editor).ok_or_else(|| bad("no document"))?;
         Ok(format!(
-            "mirrored {count} shape(s) {} → #{first}…#{} · {} paths · call get_document",
+            "mirrored {} → {} · {} paths · #indices above them moved up, call get_document",
             if horizontal {
                 "left↔right"
             } else {
                 "top↕bottom"
             },
-            tail(&s).0,
+            describe_copies(doc, &copies),
             count_paths(&s)
         ))
     }
@@ -2246,7 +2324,7 @@ impl NibMcp {
         let user = self.user(&ctx).await?;
         let sess = self.active_session(&user).await?;
         let s = session::lock(&sess);
-        let doc = s.editor.doc().ok_or_else(|| bad("no document"))?;
+        let doc = &shown(&s.editor).ok_or_else(|| bad("no document"))?;
         let targets = resolve_targets(doc, p.index, p.indices.as_deref(), p.name.as_deref())?;
         let (angle, source) = own_angle(doc, &targets);
         let (ax, ay, aw, ah) =
@@ -2345,7 +2423,7 @@ impl NibMcp {
     }
 
     #[tool(
-        description = "Copy one shape (`index`), several (`indices`), or a whole group (`name`), optionally offset by dx/dy. The copies land on top, in order. Pair it with flip's cx/cy to build a symmetric half: duplicate, then mirror the copy about the centreline — fewer calls than authoring mirrored coordinates, and exactly symmetric. Renumbers nothing (copies append), but call get_document for the new #indices."
+        description = "Copy one shape (`index`), several (`indices`), or a whole group (`name`), optionally offset by dx/dy. Each copy lands just above its original, in the same group, so it's drawn and styled the same; a named group is copied whole, as a group. For the other half of a symmetric body use mirror, which copies and flips in one call. Shapes above a copy move up one #index, so call get_document after."
     )]
     async fn duplicate(
         &self,
@@ -2358,62 +2436,22 @@ impl NibMcp {
         if !dx.is_finite() || !dy.is_finite() {
             return Err(bad("dx/dy must be finite"));
         }
-        let ops = {
+        let (ops, copies) = {
             let s = session::lock(&sess);
-            let doc = s.editor.doc().ok_or_else(|| bad("no document"))?;
-            let targets = resolve_targets(doc, p.index, p.indices.as_deref(), p.name.as_deref())?;
-            let many = targets.len() > 1;
-            let mut ops = Vec::new();
-            for (n, i) in targets.iter().enumerate() {
-                let src = &doc.paths[*i];
-                let mut subpaths = src.subpaths.clone();
-                for sp in &mut subpaths {
-                    for node in &mut sp.nodes {
-                        node.point.x += dx;
-                        node.point.y += dy;
-                        for hv in [node.handle_in.as_mut(), node.handle_out.as_mut()]
-                            .into_iter()
-                            .flatten()
-                        {
-                            hv.x += dx;
-                            hv.y += dy;
-                        }
-                    }
-                }
-                // The copy carries the style it looked like, not the source's raw attrs: an
-                // imported shape keeps its edits in `style_override`, and a copy that dropped
-                // them would come out a different colour from the thing it copied.
-                let mut attrs = src.attributes.clone().unwrap_or_default();
-                if let Some(over) = &src.style_override {
-                    for (k, v) in over {
-                        attrs.insert(k.clone(), v.clone());
-                    }
-                }
-                let base = p
-                    .new_name
-                    .clone()
-                    .unwrap_or_else(|| format!("{}-copy", src.id));
-                let id = if many {
-                    format!("{base}-{}", n + 1)
-                } else {
-                    base
-                };
-                ops.push(
-                    json!({ "type": "addPath", "id": id, "subpaths": subpaths, "attributes": attrs }),
-                );
-            }
-            ops
+            let doc = &shown(&s.editor).ok_or_else(|| bad("no document"))?;
+            let sources = copy_sources(doc, p.index, p.indices.as_deref(), p.name.as_deref())?;
+            let m = (dx != 0.0 || dy != 0.0).then_some([1.0, 0.0, 0.0, 1.0, dx, dy]);
+            copy_ops(&sources, p.new_name.as_deref(), m)
         };
-        let made = ops.len();
         let n = session::apply_ops(&sess, ops, "mcp").map_err(bad)?;
         if n == 0 {
             return Err(bad("nothing was copied"));
         }
         let s = session::lock(&sess);
-        let (idx, _) = tail(&s);
+        let doc = &shown(&s.editor).ok_or_else(|| bad("no document"))?;
         Ok(format!(
-            "copied {made} shape(s) → #{}…#{idx} · {} paths · call get_document",
-            idx + 1 - made,
+            "copied → {} · {} paths · #indices above them moved up, call get_document",
+            describe_copies(doc, &copies),
             count_paths(&s)
         ))
     }
@@ -2465,7 +2503,7 @@ impl NibMcp {
         });
         let targets = {
             let s = session::lock(&sess);
-            let doc = s.editor.doc().ok_or_else(|| bad("no document"))?;
+            let doc = &shown(&s.editor).ok_or_else(|| bad("no document"))?;
             resolve_targets(doc, p.index, p.indices.as_deref(), p.name.as_deref())?
         };
         let key = if p.stroke.unwrap_or(false) {
@@ -2600,7 +2638,7 @@ impl NibMcp {
         let sess = self.active_session(&user).await?;
         let targets = {
             let s = session::lock(&sess);
-            let doc = s.editor.doc().ok_or_else(|| bad("no document"))?;
+            let doc = &shown(&s.editor).ok_or_else(|| bad("no document"))?;
             resolve_targets(doc, p.index, p.indices.as_deref(), p.name.as_deref())?
         };
         let mut pairs: Vec<(&str, String)> = Vec::new();
@@ -2676,7 +2714,7 @@ impl NibMcp {
         // Map #indices → tree uids under the lock (no await held), then apply.
         let uids: Vec<String> = {
             let s = session::lock(&sess);
-            let doc = s.editor.doc().ok_or_else(|| bad("no document"))?;
+            let doc = &shown(&s.editor).ok_or_else(|| bad("no document"))?;
             let mut v = Vec::with_capacity(p.indices.len());
             for &i in &p.indices {
                 let pe = doc
@@ -2723,7 +2761,7 @@ impl NibMcp {
         // Resolve each name → a single tree uid (shape or group) under the lock, then apply.
         let uids: Vec<String> = {
             let s = session::lock(&sess);
-            let doc = s.editor.doc().ok_or_else(|| bad("no document"))?;
+            let doc = &shown(&s.editor).ok_or_else(|| bad("no document"))?;
             let mut v = Vec::with_capacity(p.names.len());
             for nm in &p.names {
                 let m = node_uids_for_name(doc, nm);
@@ -2768,7 +2806,7 @@ impl NibMcp {
         let sess = self.active_session(&user).await?;
         let uids: Vec<String> = {
             let s = session::lock(&sess);
-            let doc = s.editor.doc().ok_or_else(|| bad("no document"))?;
+            let doc = &shown(&s.editor).ok_or_else(|| bad("no document"))?;
             let mut v = Vec::with_capacity(p.indices.len());
             for &i in &p.indices {
                 let pe = doc
@@ -2837,7 +2875,7 @@ impl NibMcp {
         let user = self.user(&ctx).await?;
         let sess = self.active_session(&user).await?;
         let s = session::lock(&sess);
-        let doc = s.editor.doc().ok_or_else(|| bad("no document"))?;
+        let doc = &shown(&s.editor).ok_or_else(|| bad("no document"))?;
         let (comps, _) = component_info(doc);
         Ok(json!({ "components": comps }).to_string())
     }
@@ -2872,7 +2910,7 @@ impl NibMcp {
         let sess = self.active_session(&user).await?;
         let targets = {
             let s = session::lock(&sess);
-            let doc = s.editor.doc().ok_or_else(|| bad("no document"))?;
+            let doc = &shown(&s.editor).ok_or_else(|| bad("no document"))?;
             resolve_targets(doc, p.index, p.indices.as_deref(), p.name.as_deref())?
         };
         // Several shapes with no explicit pivot would each spin in place, which is never what
@@ -2881,7 +2919,7 @@ impl NibMcp {
             (Some(x), Some(y)) => (Some(x), Some(y)),
             _ if targets.len() > 1 => {
                 let s = session::lock(&sess);
-                let doc = s.editor.doc().ok_or_else(|| bad("no document"))?;
+                let doc = &shown(&s.editor).ok_or_else(|| bad("no document"))?;
                 let (mut minx, mut miny, mut maxx, mut maxy) =
                     (f64::MAX, f64::MAX, f64::MIN, f64::MIN);
                 for i in &targets {
@@ -2927,7 +2965,7 @@ impl NibMcp {
         let sess = self.active_session(&user).await?;
         let targets = {
             let s = session::lock(&sess);
-            let doc = s.editor.doc().ok_or_else(|| bad("no document"))?;
+            let doc = &shown(&s.editor).ok_or_else(|| bad("no document"))?;
             resolve_targets(doc, p.index, p.indices.as_deref(), p.name.as_deref())?
         };
         let a = p.axis.to_lowercase();
@@ -2938,7 +2976,7 @@ impl NibMcp {
         // asked for. Fill the axis they left out from each shape's own centre.
         let ops: Vec<_> = {
             let s = session::lock(&sess);
-            let doc = s.editor.doc().ok_or_else(|| bad("no document"))?;
+            let doc = &shown(&s.editor).ok_or_else(|| bad("no document"))?;
             targets
                 .iter()
                 .map(|i| {
@@ -2981,7 +3019,7 @@ impl NibMcp {
         // the front one by one would interleave them with whatever they passed.
         let (uids, label) = {
             let s = session::lock(&sess);
-            let doc = s.editor.doc().ok_or_else(|| bad("no document"))?;
+            let doc = &shown(&s.editor).ok_or_else(|| bad("no document"))?;
             match p.name.as_deref().map(str::trim).filter(|n| !n.is_empty()) {
                 Some(n) => {
                     // A group moves as its own node (its children keep their order); a plain
@@ -3078,12 +3116,13 @@ impl ServerHandler for NibMcp {
 
 #[cfg(test)]
 mod tests {
+    use nib_core::ops::mirrored_name;
     use serde_json::json;
 
     use super::{
-        BACKDROP_DARK, component_info, find_by_name, mirrored_name, node_path_indices,
-        node_uids_for_name, own_angle, parse_backdrop, path_bounds, pick_label, rectangle_angle,
-        render_png_region, resolve_targets, uids_by_id, union_bounds,
+        BACKDROP_DARK, component_info, find_by_name, node_path_indices, node_uids_for_name,
+        own_angle, parse_backdrop, path_bounds, pick_label, rectangle_angle, render_png_region,
+        resolve_targets, shown, uids_by_id, union_bounds,
     };
 
     #[test]
@@ -3382,6 +3421,21 @@ mod tests {
             (left(&both) - 70.0).abs() < 1e-6,
             "mirrored across the line: {}",
             left(&both)
+        );
+    }
+
+    #[test]
+    fn a_shape_in_a_transformed_group_reports_where_it_is_drawn() {
+        // The dot is a 7-radius circle at (32, 38) inside `translate(219.2 -11) scale(4.4)`.
+        let mut ed = nib_core::Editor::new();
+        ed.load_source(include_str!("../../core/tests/fixtures/umpio-flush.svg"))
+            .unwrap();
+        let doc = shown(&ed).unwrap();
+        let (x, y, w, h) = path_bounds(&doc.paths[3].subpaths, 0.0).unwrap();
+        let near = |a: f64, b: f64| (a - b).abs() < 1e-6;
+        assert!(
+            near(x, 329.2) && near(y, 125.4) && near(w, 61.6) && near(h, 61.6),
+            "{x} {y} {w}×{h}"
         );
     }
 

@@ -569,6 +569,18 @@ impl Editor {
                     .collect()
             })
             .unwrap_or_default();
+        let framed_paths = self
+            .doc
+            .as_ref()
+            .map(model::transform::framed_paths)
+            .unwrap_or_default()
+            .into_iter()
+            .map(|f| FramedDto {
+                index: f.index,
+                subpaths: f.subpaths,
+                box_angle: f.box_angle,
+            })
+            .collect();
         let state = EditorState {
             document: self.doc.as_ref(),
             selection: self.selection,
@@ -577,6 +589,7 @@ impl Editor {
             can_undo: self.history.can_undo(),
             can_redo: self.history.can_redo(),
             boolean_results,
+            framed_paths,
         };
         let serializer = serde_wasm_bindgen::Serializer::new().serialize_maps_as_objects(true);
         state.serialize(&serializer).map_err(Into::into)
@@ -604,6 +617,19 @@ struct EditorState<'a> {
     /// Computed geometry of each live-boolean group (derived, not stored on the doc).
     #[serde(rename = "booleanResults")]
     boolean_results: Vec<BooleanResultDto>,
+    /// Each shape inside a transformed group, as the document shows it.
+    #[serde(rename = "framedPaths")]
+    framed_paths: Vec<FramedDto>,
+}
+
+/// A shape inside a transformed group in document coordinates (its model geometry stays in its
+/// own; see [`model::transform`]).
+#[derive(Serialize)]
+struct FramedDto {
+    index: usize,
+    subpaths: Vec<Subpath>,
+    #[serde(rename = "boxAngle")]
+    box_angle: f64,
 }
 
 /// A live-boolean group's computed render geometry + the paint it inherits (subject style).
@@ -730,6 +756,348 @@ mod tests {
             "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 10 10\">\n  <g>\n    \
              <path d=\"M0 0h4\"/>\n  </g>\n</svg>\n"
         );
+    }
+
+    #[test]
+    fn a_file_written_flush_stays_flush() {
+        // Every child at column 0, one per line: a recolour is still a one-line diff.
+        let src = include_str!("../tests/fixtures/umpio-flush.svg");
+        let mut ed = Editor::new();
+        ed.load_source(src).unwrap();
+        assert_eq!(ed.to_svg(), src, "an untouched file saves as it was");
+        assert!(ed.apply(&Op::SetStyle {
+            path: 3,
+            key: "fill".into(),
+            value: Some("#000".into()),
+        }));
+        let out = ed.to_svg();
+        let changed: Vec<&str> = src
+            .lines()
+            .zip(out.lines())
+            .filter(|(a, b)| a != b)
+            .map(|(_, b)| b)
+            .collect();
+        assert_eq!(
+            changed,
+            vec![r##"<circle cx="32" cy="38" r="7" fill="#000" stroke="none"/>"##],
+            "{out}"
+        );
+    }
+
+    #[test]
+    fn a_shape_in_a_scaled_group_is_edited_in_document_coordinates() {
+        // The jar sits in `translate(219.2 -11) scale(4.4)`: on screen, one of its units is 4.4.
+        let mut ed = Editor::new();
+        ed.load_source(include_str!("../tests/fixtures/umpio-flush.svg"))
+            .unwrap();
+        let shown = model::transform::framed_paths(ed.doc().unwrap());
+        let bar = &shown.iter().find(|f| f.index == 0).unwrap().subpaths[0].nodes[0].point;
+        assert!(
+            (bar.x - 311.6).abs() < 1e-9 && (bar.y - 28.6).abs() < 1e-9,
+            "{bar:?}"
+        );
+
+        // A move of 4.4 on screen is one unit of the jar's own.
+        assert!(ed.apply(&Op::MovePathBy {
+            path: 3,
+            dx: 4.4,
+            dy: 0.0
+        }));
+        assert!(ed.to_svg().contains(r##"<circle cx="33" cy="38" r="7""##));
+        // A node dragged to a point on screen lands under it.
+        let to = Point::new(311.6 + 4.4, 28.6);
+        assert!(ed.apply(&Op::MoveNode {
+            node: NodeRef {
+                path_index: 0,
+                subpath_index: 0,
+                node_index: 0
+            },
+            to,
+        }));
+        let own = ed.doc().unwrap().paths[0].subpaths[0].nodes[0].point;
+        assert!(
+            (own.x - 22.0).abs() < 1e-9 && (own.y - 9.0).abs() < 1e-9,
+            "{own:?}"
+        );
+    }
+
+    /// The umpio jar: four shapes in `translate(219.2 -11) scale(4.4)` with a grey stroke.
+    fn jar() -> Editor {
+        let mut ed = Editor::new();
+        ed.load_source(include_str!("../tests/fixtures/umpio-flush.svg"))
+            .unwrap();
+        ed
+    }
+
+    fn group_uid(ed: &Editor) -> String {
+        let tree = ed.doc().unwrap().tree.as_ref().unwrap();
+        let model::tree::Node::Element { children, .. } = &tree.root else {
+            unreachable!()
+        };
+        children
+            .iter()
+            .find_map(|c| match c {
+                model::tree::Node::Element { uid, tag, .. } if tag == "g" => Some(uid.clone()),
+                _ => None,
+            })
+            .unwrap()
+    }
+
+    /// Every shape's geometry as the document shows it.
+    fn on_screen(ed: &Editor) -> Vec<Vec<model::types::Subpath>> {
+        let view = model::transform::document_view(ed.doc().unwrap());
+        view.paths
+            .iter()
+            .filter(|p| !p.deleted)
+            .map(|p| p.subpaths.clone())
+            .collect()
+    }
+
+    fn same_drawing(a: &[Vec<model::types::Subpath>], b: &[Vec<model::types::Subpath>]) {
+        assert_eq!(a.len(), b.len());
+        for (x, y) in a.iter().zip(b) {
+            for (sx, sy) in x.iter().zip(y) {
+                for (nx, ny) in sx.nodes.iter().zip(&sy.nodes) {
+                    assert!(
+                        (nx.point.x - ny.point.x).abs() < 1e-3
+                            && (nx.point.y - ny.point.y).abs() < 1e-3,
+                        "{:?} vs {:?}",
+                        nx.point,
+                        ny.point
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_copy_of_a_shape_in_a_group_lands_beside_it() {
+        let mut ed = jar();
+        let dot = ed.doc().unwrap().paths[3].uid.clone();
+        // 44 on screen is ten of the jar's units.
+        assert!(ed.apply(&Op::DuplicateNode {
+            uid: dot,
+            new_uid: None,
+            name: None,
+            m: Some([1.0, 0.0, 0.0, 1.0, 44.0, 0.0]),
+        }));
+        let svg = ed.to_svg();
+        assert!(
+            svg.contains(
+                "<circle cx=\"32\" cy=\"38\" r=\"7\" fill=\"#f78f08\" stroke=\"none\"/>\n\
+                 <circle cx=\"42\" cy=\"38\" r=\"7\" fill=\"#f78f08\" stroke=\"none\"/>\n</g>"
+            ),
+            "{svg}"
+        );
+        let doc = ed.doc().unwrap();
+        assert_eq!(doc.paths[4].id, "circle-3-copy");
+    }
+
+    #[test]
+    fn a_copied_group_is_the_whole_group() {
+        let mut ed = jar();
+        assert!(ed.apply(&Op::DuplicateNode {
+            uid: group_uid(&ed),
+            new_uid: Some("jar-2".into()),
+            name: Some("jar-copy".into()),
+            m: Some([1.0, 0.0, 0.0, 1.0, 10.0, 0.0]),
+        }));
+        let svg = ed.to_svg();
+        assert!(
+            svg.contains(r##"<g transform="translate(219.2 -11.0) scale(4.4)" stroke="#525252""##)
+        );
+        assert!(
+            svg.contains(
+                r##"<g transform="translate(229.2 -11) scale(4.4)" stroke="#525252" stroke-linecap="round" stroke-linejoin="round" id="jar-copy">"##
+            ),
+            "{svg}"
+        );
+        assert_eq!(ed.doc().unwrap().paths.len(), 8);
+    }
+
+    #[test]
+    fn a_mirrored_copy_flips_where_it_is_drawn() {
+        let mut ed = jar();
+        let dot = ed.doc().unwrap().paths[3].uid.clone();
+        // The dot is drawn at x 360; mirrored about x 400 it's drawn at 440, which is own 50.182.
+        assert!(ed.apply(&Op::DuplicateNode {
+            uid: dot,
+            new_uid: None,
+            name: None,
+            m: Some([-1.0, 0.0, 0.0, 1.0, 800.0, 0.0]),
+        }));
+        let svg = ed.to_svg();
+        assert!(
+            svg.contains(r##"<circle cx="50.182" cy="38" r="7""##),
+            "{svg}"
+        );
+        assert_eq!(ed.doc().unwrap().paths[4].id, "circle-3-mirrored");
+    }
+
+    #[test]
+    fn ungrouping_keeps_the_drawing_as_it_was() {
+        let mut ed = jar();
+        let before = on_screen(&ed);
+        assert!(ed.apply(&Op::UngroupNode {
+            uid: group_uid(&ed)
+        }));
+        same_drawing(&before, &on_screen(&ed));
+        let svg = ed.to_svg();
+        assert!(!svg.contains("<g"), "{svg}");
+        assert!(
+            svg.contains(
+                r##"<path d="M21 9h22M21 14h22" stroke-width="2.5" transform="translate(219.2 -11.0) scale(4.4)" stroke="#525252" stroke-linecap="round" stroke-linejoin="round"/>"##
+            ),
+            "{svg}"
+        );
+        // The dot's own `stroke="none"` still wins over the group's grey.
+        assert!(svg.contains(r##"<circle cx="32" cy="38" r="7" fill="#f78f08" stroke="none" transform="translate(219.2 -11.0) scale(4.4)" stroke-linecap"##));
+    }
+
+    #[test]
+    fn a_drawn_path_ungrouped_keeps_the_group_s_transform() {
+        let mut ed = Editor::new();
+        ed.load_source(r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100"></svg>"#)
+            .unwrap();
+        let mut style = IndexMap::new();
+        style.insert("stroke".to_string(), "#f00".to_string());
+        assert!(ed.apply(&Op::AddPath {
+            id: "mark".into(),
+            subpaths: model::path::parse_path_d("M10 10H20"),
+            attributes: style,
+            uid: Some("mark".into()),
+        }));
+        assert!(ed.apply(&Op::GroupNodes {
+            uids: vec!["mark".into()],
+            uid: "grp".into(),
+            name: "grp".into(),
+        }));
+        for (key, value) in [("transform", "translate(5 0)"), ("stroke", "#00f")] {
+            assert!(ed.apply(&Op::SetNodeAttr {
+                uid: "grp".into(),
+                key: key.into(),
+                value: Some(value.into()),
+            }));
+        }
+        assert!(ed.apply(&Op::UngroupNode { uid: "grp".into() }));
+        let svg = ed.to_svg();
+        assert!(
+            svg.contains(
+                r##"<path stroke="#f00" transform="translate(5 0)" d="M 10 10 L 20 10"/>"##
+            ),
+            "{svg}"
+        );
+    }
+
+    #[test]
+    fn a_shape_moved_out_of_a_group_and_back_stays_put() {
+        let mut ed = jar();
+        let (dot, jar) = (ed.doc().unwrap().paths[3].uid.clone(), group_uid(&ed));
+        let before = on_screen(&ed);
+        assert!(ed.apply(&Op::MoveTreeNode {
+            uid: dot.clone(),
+            ref_uid: jar.clone(),
+            position: "after".into(),
+        }));
+        same_drawing(&before, &on_screen(&ed));
+        assert!(
+            ed.to_svg().contains(
+                r##"</g>
+<circle cx="32" cy="38" r="7" fill="#f78f08" stroke="none" transform="translate(219.2 -11) scale(4.4)"/>"##
+            ),
+            "{}",
+            ed.to_svg()
+        );
+        assert!(ed.apply(&Op::MoveTreeNode {
+            uid: dot,
+            ref_uid: jar,
+            position: "inside".into(),
+        }));
+        assert!(
+            ed.to_svg()
+                .contains(r##"<circle cx="32" cy="38" r="7" fill="#f78f08" stroke="none"/>"##)
+        );
+    }
+
+    #[test]
+    fn grouping_keeps_a_shape_locked_and_turned() {
+        let mut ed = jar();
+        let (dot, bar) = {
+            let p = &ed.doc().unwrap().paths;
+            (p[3].uid.clone(), p[0].uid.clone())
+        };
+        assert!(ed.apply(&Op::SetPathLocked {
+            path: 3,
+            locked: true
+        }));
+        assert!(ed.apply(&Op::SetPathBoxAngle {
+            path: 3,
+            angle: 0.5
+        }));
+        assert!(ed.apply(&Op::GroupNodes {
+            uids: vec![bar, dot.clone()],
+            uid: "pair".into(),
+            name: "pair".into(),
+        }));
+        let p = ed
+            .doc()
+            .unwrap()
+            .paths
+            .iter()
+            .find(|p| p.uid == dot)
+            .unwrap();
+        assert!(p.locked);
+        assert!(
+            (model::transform::angle_to_document(
+                model::transform::path_frame(ed.doc().unwrap(), p.index).unwrap(),
+                p.box_angle
+            ) - 0.5)
+                .abs()
+                < 1e-9
+        );
+    }
+
+    #[test]
+    fn a_canvas_grown_to_fit_keeps_the_drawing_its_size() {
+        let mut ed = Editor::new();
+        ed.load_source(include_str!("../tests/fixtures/umpio-flush.svg"))
+            .unwrap();
+        assert!(ed.apply(&Op::AddPath {
+            id: "tab".into(),
+            subpaths: model::path::parse_path_d("M700 100H780V140H700Z"),
+            attributes: IndexMap::new(),
+            uid: None,
+        }));
+        let out = ed.to_svg();
+        assert!(
+            out.contains(r#"viewBox="0 0 780 330" width="780" height="330""#),
+            "{}",
+            out.lines().next().unwrap()
+        );
+
+        // A chosen size scales them the same way: half as wide, half the width.
+        ed.load_source(include_str!("../tests/fixtures/umpio-flush.svg"))
+            .unwrap();
+        assert!(ed.apply(&Op::SetViewBox {
+            min_x: 0.0,
+            min_y: 0.0,
+            width: 360.0,
+            height: 330.0
+        }));
+        assert!(
+            ed.to_svg()
+                .contains(r#"viewBox="0 0 360 330" width="360" height="330""#)
+        );
+    }
+
+    #[test]
+    fn a_handle_past_the_edge_grows_nothing() {
+        // The arch's handles reach y = -5, but the curve itself only rises to y = 8.75.
+        let src = "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 100 100\" width=\"200\" \
+                   height=\"200\">\n  <path d=\"M10 50C10-5 90-5 90 50\"/>\n</svg>\n";
+        let mut ed = Editor::new();
+        ed.load_source(src).unwrap();
+        assert_eq!(ed.to_svg(), src);
     }
 
     /// Every line of an export, for the whitespace-hygiene assertions below.

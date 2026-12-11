@@ -63,6 +63,9 @@ const CORPUS: &[(&str, &str)] = &[
     // A real Pixelmator Pro export — the manual design-app pass, folded back in as an automated
     // producer fixture (top-level clipPath, userSpaceOnUse gradients, all-paths).
     ("pixelmator", include_str!("fixtures/pixelmator.svg")),
+    // A hand-written logo: children flush at column 0, a scaled group, a tspan tagline and an
+    // embedded font subset.
+    ("umpio-flush", include_str!("fixtures/umpio-flush.svg")),
 ];
 
 /// Longest-side render target: big enough that a real defect covers many pixels, small enough to

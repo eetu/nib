@@ -17,7 +17,7 @@
   import Trash2 from "@lucide/svelte/icons/trash-2";
 
   import { tightBounds } from "$lib/model/geometry";
-  import type { NodeType } from "$lib/model/types";
+  import type { NodeType, RenderNode } from "$lib/model/types";
   import { editor } from "$lib/stores/document.svelte";
   import { settings } from "$lib/stores/settings.svelte";
   import { tools } from "$lib/stores/tool.svelte";
@@ -67,6 +67,25 @@
     if (elementSel?.kind === "element")
       editor.setNodeText(elementSel.uid, (e.currentTarget as HTMLInputElement).value);
   }
+
+  /** A stretch of a label's words: an innermost tspan (`uid`), or text sitting directly between
+   *  tspans, which has no element of its own to set (`uid` null). */
+  type Run = { uid: string | null; text: string };
+  function runsOf(n: RenderNode): Run[] {
+    if (n.kind === "text") return [{ uid: null, text: n.text }];
+    if (n.children.every((c) => c.kind === "text"))
+      return [
+        { uid: n.uid, text: n.children.map((c) => (c.kind === "text" ? c.text : "")).join("") },
+      ];
+    return n.children.flatMap(runsOf);
+  }
+  // A label made of tspans gets a field per tspan: one string for the whole label would replace
+  // them, and with them each run's weight and colour.
+  const runs = $derived(
+    elementSel?.kind === "element" && elementSel.children.some((c) => c.kind === "element")
+      ? elementSel.children.flatMap(runsOf).filter((r) => r.uid !== null || r.text.trim() !== "")
+      : null,
+  );
 
   /**
    * Families to suggest in the font field.
@@ -361,7 +380,24 @@
   {#if elementSel && elementSel.kind === "element"}
     <section>
       <h2>{elTag}</h2>
-      {#if elTag === "text"}
+      {#if elTag === "text" && runs}
+        {#each runs as run, i (run.uid ?? `between-${i}`)}
+          <label class="row">
+            <span class="rlbl">{run.uid ? "tspan" : "text"}</span>
+            <input
+              class="dash"
+              type="text"
+              aria-label={run.uid ? `tspan ${i + 1} text` : "text between tspans"}
+              value={run.text}
+              readonly={!run.uid}
+              onchange={(e) => {
+                if (run.uid) editor.setNodeText(run.uid, e.currentTarget.value);
+              }}
+              spellcheck="false"
+            />
+          </label>
+        {/each}
+      {:else if elTag === "text"}
         <label class="row">
           <span class="rlbl">text</span>
           <input
