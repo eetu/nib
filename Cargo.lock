@@ -1779,7 +1779,7 @@ dependencies = [
 
 [[package]]
 name = "nib-backend"
-version = "0.2.1"
+version = "0.2.2"
 dependencies = [
  "axum",
  "axum-extra",
@@ -1811,7 +1811,7 @@ dependencies = [
 
 [[package]]
 name = "nib-core"
-version = "0.2.1"
+version = "0.2.2"
 dependencies = [
  "fontdb",
  "i_overlay",
