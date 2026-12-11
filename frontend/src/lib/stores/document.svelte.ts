@@ -43,6 +43,9 @@ function stampCreateUid(op: unknown): void {
   } else if (t === "detachInstance") {
     // The baked wrapper <g>'s uid; its descendants derive deterministically from it.
     if (!o.gUid) o.gUid = crypto.randomUUID();
+  } else if (t === "duplicateNode") {
+    // The copy's uid; its descendants' derive from it.
+    if (!o.newUid) o.newUid = crypto.randomUUID();
   } else if (
     (t === "addPath" ||
       t === "addShape" ||
@@ -80,6 +83,8 @@ type CoreState = {
   canRedo: boolean;
   /** Computed geometry of each live-boolean group (derived, not part of the doc). */
   booleanResults: BooleanResult[];
+  /** Each shape inside a transformed group, as the document shows it. */
+  framedPaths: { index: number; subpaths: Subpath[]; boxAngle: number }[];
 };
 
 type Clipboard = { subpaths: Subpath[]; attributes: Record<string, string>; name: string };
@@ -95,6 +100,27 @@ const SESSION_KEY = "session";
 
 function clone<T>(value: T): T {
   return JSON.parse(JSON.stringify(value)) as T;
+}
+
+/** The document with each shape inside a transformed group in document coordinates, its own kept
+ *  for the canvas to draw inside that group. */
+function shownAsDrawn(
+  doc: SvgDocument | null,
+  framed: CoreState["framedPaths"],
+): SvgDocument | null {
+  if (!doc || framed.length === 0) return doc;
+  const paths = [...doc.paths];
+  for (const f of framed) {
+    const p = paths[f.index];
+    if (p)
+      paths[f.index] = {
+        ...p,
+        ownSubpaths: p.subpaths,
+        subpaths: f.subpaths,
+        boxAngle: f.boxAngle,
+      };
+  }
+  return { ...doc, paths };
 }
 
 function offsetSubpaths(subpaths: Subpath[], dx: number, dy: number): void {
@@ -119,8 +145,12 @@ function offsetSubpaths(subpaths: Subpath[], dx: number, dy: number): void {
 class DocumentStore {
   #wasm: WasmEditor | null = null;
 
-  // Reactive mirror of the WASM state, refreshed by #sync() after each mutation.
+  // Reactive mirror of the WASM state, refreshed by #sync() after each mutation. A shape inside a
+  // transformed group appears here in document coordinates (its own kept as `ownSubpaths`), since
+  // that's what every tool measures and every op takes; `#coreDoc` is the model as the core holds
+  // it, which is what gets persisted and loaded back.
   doc = $state<SvgDocument | null>(null);
+  #coreDoc: SvgDocument | null = null;
   selection = $state<NodeRef | null>(null);
   selectedPath = $state<number | null>(null);
   /** Object selection as a set of path indices (client-side). 0 = nothing, 1 = a single
@@ -166,7 +196,7 @@ class DocumentStore {
   #historySink = $state<((step: "undo" | "redo") => void) | null>(null);
   #persist = debounce(() => {
     saveState<Session>(SESSION_KEY, {
-      doc: this.doc,
+      doc: this.#coreDoc,
       selection: this.selection,
       selectedPath: this.selectedPath,
       selectedPaths: this.selectedPaths,
@@ -230,7 +260,8 @@ class DocumentStore {
   #sync(): void {
     if (!this.#wasm) return;
     const st = this.#wasm.state() as CoreState;
-    this.doc = st.document ?? null;
+    this.#coreDoc = st.document ?? null;
+    this.doc = shownAsDrawn(this.#coreDoc, st.framedPaths ?? []);
     this.selection = st.selection ?? null;
     this.selectedPath = st.selectedPath ?? null;
     this.booleanResults = st.booleanResults ?? [];
@@ -1788,9 +1819,33 @@ class DocumentStore {
     this.treeVersion++; // pasted path nodes → re-fetch the render tree
   }
 
+  /** Copy the selection to just above itself, 10 units down and right. A shape stays in the group it
+   *  sits in, so it's drawn and styled the same; a selected group or label is copied whole. */
   duplicateSelected(): void {
-    this.copySelected();
-    this.paste();
+    if (!this.doc) return;
+    const group = this.selectedGroupUid;
+    const element = this.selectedElementUid;
+    const sources = group ? [group] : element ? [element] : this.#pathUids(this.selectedPaths);
+    const copies: string[] = [];
+    for (const uid of sources) {
+      const newUid = crypto.randomUUID();
+      if (this.#apply({ type: "duplicateNode", uid, newUid, m: [1, 0, 0, 1, 10, 10] }))
+        copies.push(newUid);
+    }
+    if (copies.length === 0) return;
+    this.commit();
+    this.treeVersion++;
+    const [copy] = copies;
+    if (element) {
+      this.selectElement(copy);
+    } else if (group) {
+      // A copied group's shapes carry uids derived from the group's: `<copy>-<n>`.
+      const member = this.doc.paths.findIndex((p) => p.uid?.startsWith(`${copy}-`));
+      if (member >= 0) this.selectGroup(member);
+      else this.selectElement(copy);
+    } else {
+      this.#reselectByUids(copies, null);
+    }
   }
 
   cutSelected(): void {

@@ -290,7 +290,24 @@ pub enum Op {
         name: String,
     },
     /// Dissolve a group node (`uid`) in the tree, splicing its children into its parent in place.
+    /// Each child takes over the group's `transform` and the presentation it inherited, so the
+    /// drawing doesn't change.
     UngroupNode { uid: String },
+    /// Copy a tree node (`uid`) with everything under it to just above itself, in the same parent,
+    /// so a copy of a shape in a scaled, stroked group is drawn and styled like the original. The
+    /// copy is `new_uid` (its descendants' uids derive from it) and is named `name`, else the
+    /// source's name renamed; every id inside is renamed to stay unique, `-copy` or, when `m`
+    /// mirrors, left↔right. `m` (document coordinates) places the copy, such as an offset or a flip:
+    /// baked into a shape's geometry, put ahead of anything else's `transform`.
+    DuplicateNode {
+        uid: String,
+        #[serde(rename = "newUid", default)]
+        new_uid: Option<String>,
+        #[serde(default)]
+        name: Option<String>,
+        #[serde(default)]
+        m: Option<[f64; 6]>,
+    },
     /// Delete a tree node and its whole subtree — the one delete that reaches a node with no
     /// editable geometry.
     ///
@@ -309,6 +326,8 @@ pub enum Op {
     ReorderNodeExtreme { uid: String, front: bool },
     /// Move a tree node relative to `ref_uid` — `position` = "before"/"after" (sibling, reparenting
     /// across levels) or "inside" (into a group). The drag-drop reorder op. Re-projects the paths.
+    /// A node moved into or out of a transformed group takes the difference into its own
+    /// `transform`, so it stays where it's drawn.
     /// (Distinct from `MoveNode`, which moves an anchor *point*.)
     MoveTreeNode {
         uid: String,
@@ -583,12 +602,18 @@ fn reproject_paths(doc: &mut SvgDocument) {
         if let Some(o) = old.get(&p.uid) {
             p.subpaths = o.subpaths.clone();
             p.edited = o.edited;
-            p.attributes = o.attributes.clone();
+            // A drawn path's style is the model's; an imported one's is read from its element,
+            // which an ungroup may just have given more.
+            if o.added {
+                p.attributes = o.attributes.clone();
+            }
             p.style_override = o.style_override.clone();
             p.id = o.id.clone();
             p.renamed = o.renamed;
             p.deleted = o.deleted;
             p.hidden = o.hidden;
+            p.locked = o.locked;
+            p.box_angle = o.box_angle;
         }
     }
     fresh.extend(added);
@@ -596,6 +621,150 @@ fn reproject_paths(doc: &mut SvgDocument) {
         p.index = i;
     }
     doc.paths = fresh;
+}
+
+/// Set (`Some`) or remove (`None`) a node's `transform`: on its element, and on the path too when
+/// it's a drawn one, whose attributes the model owns.
+fn set_node_transform(doc: &mut SvgDocument, uid: &str, value: Option<&str>) {
+    if let Some(tree) = doc.tree.as_mut() {
+        tree.set_node_attr(uid, "transform", value);
+    }
+    if let Some(p) = doc.paths.iter_mut().find(|p| p.added && p.uid == uid) {
+        let attrs = p.attributes.get_or_insert_with(IndexMap::new);
+        match value {
+            Some(v) => {
+                attrs.insert("transform".to_string(), v.to_string());
+            }
+            None => {
+                attrs.shift_remove("transform");
+            }
+        }
+    }
+}
+
+/// A mirrored copy's name: `crab-claw-left` → `crab-claw-right`. Falls back to a suffix, because a
+/// name that doesn't say a side has no opposite to swap to.
+pub fn mirrored_name(id: &str) -> String {
+    for (a, b) in [("left", "right"), ("right", "left")] {
+        if id.contains(a) {
+            return id.replace(a, b);
+        }
+    }
+    if id.is_empty() {
+        return "mirrored".into();
+    }
+    format!("{id}-mirrored")
+}
+
+/// [`Op::DuplicateNode`].
+fn duplicate_node(
+    doc: &mut SvgDocument,
+    uid: &str,
+    new_uid: Option<&str>,
+    name: Option<&str>,
+    m: Option<[f64; 6]>,
+) -> bool {
+    use crate::model::transform as tf;
+    let place = m.map(kurbo::Affine::new);
+    if place.is_some_and(|t| t.determinant().abs() < 1e-12) {
+        return false;
+    }
+    let mirrored = place.is_some_and(|t| t.determinant() < 0.0);
+    let new_uid = new_uid.map_or_else(crate::model::tree::new_id, str::to_string);
+    let Some(tree) = doc.tree.as_mut() else {
+        return false;
+    };
+    // Names already in use, as ids in the file or as the names shapes show under.
+    let mut taken = tree.ids();
+    taken.extend(doc.paths.iter().map(|p| p.id.clone()));
+    let mut given: std::collections::HashMap<String, String> = std::collections::HashMap::new();
+    let mut rename = |id: &str| -> String {
+        if let Some(n) = given.get(id) {
+            return n.clone();
+        }
+        let base = if mirrored {
+            mirrored_name(id)
+        } else {
+            format!("{id}-copy")
+        };
+        let mut n = base.clone();
+        let mut k = 2;
+        while taken.contains(&n) {
+            n = format!("{base}-{k}");
+            k += 1;
+        }
+        taken.insert(n.clone());
+        given.insert(id.to_string(), n.clone());
+        n
+    };
+    let Some(pairs) = tree.duplicate(uid, &new_uid, &mut rename) else {
+        return false;
+    };
+    if let Some(n) = name {
+        tree.set_node_attr(&new_uid, "id", Some(n));
+    }
+    // Each copied shape starts as its source is now, edits not yet written to the tree included.
+    let mut copies = Vec::new();
+    for (source, copy) in &pairs {
+        let Some(p) = doc.paths.iter().find(|p| &p.uid == source) else {
+            continue;
+        };
+        let mut c = p.clone();
+        c.uid = copy.clone();
+        match name.filter(|_| copy == &new_uid) {
+            Some(n) => {
+                c.id = n.to_string();
+                c.renamed = true;
+            }
+            None => c.id = rename(&p.id),
+        }
+        copies.push(c);
+    }
+    doc.paths.extend(copies);
+    reproject_paths(doc);
+    let Some(place) = place else {
+        return true;
+    };
+    match doc.paths.iter().position(|p| p.uid == new_uid) {
+        // A shape takes the placement into its geometry, which keeps the markup plain.
+        Some(i) => {
+            let op = Op::AffinePath {
+                path: i,
+                m: place.as_coeffs(),
+                cx: Some(0.0),
+                cy: Some(0.0),
+            };
+            let own = tf::localize(doc, &op).unwrap_or(op);
+            let Op::AffinePath { m: o, .. } = own else {
+                return true;
+            };
+            apply_own(
+                doc,
+                &Op::AffinePath {
+                    path: i,
+                    m: o,
+                    cx: Some(0.0),
+                    cy: Some(0.0),
+                },
+            );
+            let p = &mut doc.paths[i];
+            p.box_angle = tf::carried_angle(kurbo::Affine::new(o), p.box_angle);
+        }
+        // Anything else, a group or a label, takes it as a transform, in its parent's coordinates.
+        None => {
+            let Some(tree) = doc.tree.as_ref() else {
+                return true;
+            };
+            let parent = tf::parent_frame(tree, &new_uid).unwrap_or(kurbo::Affine::IDENTITY);
+            if parent.determinant().abs() < 1e-12 {
+                return true;
+            }
+            let existing = tf::transform_attr(tree, &new_uid);
+            let t = tf::compose_transform(parent.inverse() * place * parent, existing.as_deref());
+            set_node_transform(doc, &new_uid, t.as_deref());
+        }
+    }
+    true
 }
 
 /// Every coordinate an op carries is finite (no NaN/±Infinity). The op surface is untrusted —
@@ -700,6 +869,7 @@ fn op_is_finite(op: &Op) -> bool {
             ..
         } => [dx, dy, blur, opacity].iter().all(|v| v.is_finite()) && *blur >= 0.0,
         Op::InsertNode { t, .. } => t.is_finite(),
+        Op::DuplicateNode { m, .. } => m.is_none_or(|m| m.iter().all(|v| v.is_finite())),
         Op::AppendNode { point, .. } => point_finite(point),
         Op::SetShape { spec, .. } | Op::AddShape { spec, .. } => spec_finite(spec),
         Op::AddText { x, y, .. } => x.is_finite() && y.is_finite(),
@@ -719,12 +889,23 @@ fn is_hex_colour(c: &str) -> bool {
 /// Apply an op to the document in place. Returns `true` if it found its target and mutated,
 /// `false` if it was a no-op (missing target / invalid / non-finite input) — leaving the
 /// document untouched.
+///
+/// Coordinates in an op are the document's; one aimed at a shape inside a transformed group is
+/// first carried into that shape's own coordinates (see [`crate::model::transform`]).
 pub fn apply(doc: &mut SvgDocument, op: &Op) -> bool {
     // The op surface is untrusted (UI + MCP/sync); reject non-finite geometry up front so it can
     // never reach the model, the serializer (invalid `d`), or the geometry kernels.
     if !op_is_finite(op) {
         return false;
     }
+    match crate::model::transform::localize(doc, op) {
+        Some(own) => apply_own(doc, &own),
+        None => apply_own(doc, op),
+    }
+}
+
+/// [`apply`], with the op's coordinates already in its target shape's own.
+fn apply_own(doc: &mut SvgDocument, op: &Op) -> bool {
     match op {
         Op::MoveNode { node, to } => {
             let Some(n) = node_mut(doc, *node) else {
@@ -1199,12 +1380,33 @@ pub fn apply(doc: &mut SvgDocument, op: &Op) -> bool {
             ok
         }
         Op::UngroupNode { uid } => {
-            let ok = doc.tree.as_mut().map(|t| t.ungroup(uid)).unwrap_or(false);
-            if ok {
-                reproject_paths(doc);
+            let Some(gone) = doc.tree.as_mut().and_then(|t| t.ungroup(uid)) else {
+                return false;
+            };
+            // A drawn path's style lives on the path, so it takes the group's there too.
+            for p in doc
+                .paths
+                .iter_mut()
+                .filter(|p| p.added && gone.children.contains(&p.uid))
+            {
+                let mut attrs: Vec<(String, String)> = p
+                    .attributes
+                    .take()
+                    .unwrap_or_default()
+                    .into_iter()
+                    .collect();
+                crate::model::tree::push_down(&mut attrs, &gone.attrs);
+                p.attributes = Some(attrs.into_iter().collect());
             }
-            ok
+            reproject_paths(doc);
+            true
         }
+        Op::DuplicateNode {
+            uid,
+            new_uid,
+            name,
+            m,
+        } => duplicate_node(doc, uid, new_uid.as_deref(), name.as_deref(), *m),
         Op::DeleteTreeNode { uid } => {
             let ok = doc.tree.as_mut().map(|t| t.remove(uid)).unwrap_or(false);
             if ok {
@@ -1239,15 +1441,30 @@ pub fn apply(doc: &mut SvgDocument, op: &Op) -> bool {
             ref_uid,
             position,
         } => {
+            use crate::model::transform::{compose_transform, parent_frame, same_place};
+            let was = doc.tree.as_ref().and_then(|t| parent_frame(t, uid));
             let ok = doc
                 .tree
                 .as_mut()
                 .map(|t| t.move_node(uid, ref_uid, position))
                 .unwrap_or(false);
-            if ok {
-                reproject_paths(doc);
+            if !ok {
+                return false;
             }
-            ok
+            let now = doc.tree.as_ref().and_then(|t| parent_frame(t, uid));
+            if let (Some(was), Some(now)) = (was, now)
+                && !same_place(was, now)
+                && now.determinant().abs() > 1e-12
+            {
+                let existing = doc
+                    .tree
+                    .as_ref()
+                    .and_then(|t| crate::model::transform::transform_attr(t, uid));
+                let t = compose_transform(now.inverse() * was, existing.as_deref());
+                set_node_transform(doc, uid, t.as_deref());
+            }
+            reproject_paths(doc);
+            true
         }
         Op::SetNodeBoolean { uid, op } => doc
             .tree

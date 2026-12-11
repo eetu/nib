@@ -108,6 +108,12 @@ fn ensure_create_uid(op: &mut serde_json::Value) {
                 op["gUid"] = serde_json::json!(nib_core::model::tree::new_id());
             }
         }
+        "duplicateNode" => {
+            // The copy's uid; its descendants' derive from it.
+            if op.get("newUid").and_then(|v| v.as_str()).is_none() {
+                op["newUid"] = serde_json::json!(nib_core::model::tree::new_id());
+            }
+        }
         "addPath" | "addShape" | "booleanOp" | "combinePaths" | "outlineStroke" | "offsetPath"
         | "stampInstance" | "setDropShadow" | "addText"
             if op.get("uid").and_then(|v| v.as_str()).is_none() =>
