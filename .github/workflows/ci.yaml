@@ -285,11 +285,10 @@ jobs:
           merged=$(gh pr view "$PR" --json mergeCommit --jq .mergeCommit.oid)
           gh api "repos/$GH_REPO/git/refs" -f ref="refs/tags/$TAG" -f sha="$merged"
       # What this token merges and tags starts no workflow, so these are started by hand: the
-      # npm release, the versioned image, the `:main` image keel deploys, and the demo.
+      # npm release, the image (the tag's build is also the `:main` keel deploys) and the demo.
       - name: Release, image, demo
         if: steps.merge.outputs.merged == 'true'
         run: |
           gh workflow run release.yaml --ref "$TAG"
           gh workflow run dockerimage.yaml --ref "$TAG"
-          gh workflow run dockerimage.yaml --ref main
           gh workflow run pages.yaml --ref main

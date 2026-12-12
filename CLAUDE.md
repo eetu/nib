@@ -501,9 +501,11 @@ Per-area detail in `frontend/CLAUDE.md`.
   `frontend/package.json`, the npm packages) and `[Unreleased]` dated. CI's **Release check**
   holds those to one untagged version; once the PR is ready and green, **Ship** squash-merges it,
   tags `vX.Y.Z` and dispatches `release.yaml` (npm, then a GitHub release with the changelog
-  section as notes), `dockerimage.yaml` for the tag *and* for `main`, and `pages.yaml` — a merge
-  or tag made by Actions' own token triggers no workflow, so without those dispatches keel would
-  never see the release. A draft PR is neither checked nor shipped. npm publishes by **trusted
+  section as notes), `dockerimage.yaml` for the tag, and `pages.yaml` — a merge or tag made by
+  Actions' own token triggers no workflow, so without those dispatches keel would never see the
+  release. The tag's image build also publishes `:main` while the tag is main's head, so one
+  build serves both; the release PR itself skips the image build, since it only bumps versions.
+  A draft PR is neither checked nor shipped. npm publishes by **trusted
   publishing** (OIDC, provenance; the repo is public): each package names `eetu/nib` +
   `release.yaml` on npmjs.com. The five names were claimed with `0.0.0` placeholders, to be
   deprecated once a real version is out.
