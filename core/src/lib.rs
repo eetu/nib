@@ -1058,7 +1058,9 @@ mod tests {
     }
 
     #[test]
-    fn a_canvas_grown_to_fit_keeps_the_drawing_its_size() {
+    fn a_canvas_with_a_size_keeps_it() {
+        // 720×330, as the file says: a shape dropped past the edge is cropped, not a reason for
+        // the image to change size and shape wherever it's embedded.
         let mut ed = Editor::new();
         ed.load_source(include_str!("../tests/fixtures/umpio-flush.svg"))
             .unwrap();
@@ -1068,33 +1070,44 @@ mod tests {
             attributes: IndexMap::new(),
             uid: None,
         }));
-        let out = ed.to_svg();
+        let head = |ed: &Editor| ed.to_svg().lines().next().unwrap().to_string();
         assert!(
-            out.contains(r#"viewBox="0 0 780 330" width="780" height="330""#),
+            head(&ed).contains(r#"viewBox="0 0 720 330" width="720" height="330""#),
             "{}",
-            out.lines().next().unwrap()
+            head(&ed)
         );
 
-        // A chosen size scales them the same way: half as wide, half the width.
-        ed.load_source(include_str!("../tests/fixtures/umpio-flush.svg"))
-            .unwrap();
+        // Widening it is deliberate, and the drawing keeps its scale: the image grows with it.
         assert!(ed.apply(&Op::SetViewBox {
             min_x: 0.0,
             min_y: 0.0,
-            width: 360.0,
+            width: 780.0,
             height: 330.0
         }));
-        assert!(
-            ed.to_svg()
-                .contains(r#"viewBox="0 0 360 330" width="360" height="330""#)
-        );
+        assert!(head(&ed).contains(r#"viewBox="0 0 780 330" width="780" height="330""#));
+    }
+
+    #[test]
+    fn a_canvas_without_a_size_grows_to_fit() {
+        let mut ed = Editor::new();
+        ed.load_source(
+            "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 100 100\">\n</svg>\n",
+        )
+        .unwrap();
+        assert!(ed.apply(&Op::AddPath {
+            id: "tab".into(),
+            subpaths: model::path::parse_path_d("M90 10H120V30H90Z"),
+            attributes: IndexMap::new(),
+            uid: None,
+        }));
+        assert!(ed.to_svg().contains(r#"viewBox="0 0 120 100""#));
     }
 
     #[test]
     fn a_handle_past_the_edge_grows_nothing() {
         // The arch's handles reach y = -5, but the curve itself only rises to y = 8.75.
-        let src = "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 100 100\" width=\"200\" \
-                   height=\"200\">\n  <path d=\"M10 50C10-5 90-5 90 50\"/>\n</svg>\n";
+        let src = "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 100 100\">\n  \
+                   <path d=\"M10 50C10-5 90-5 90 50\"/>\n</svg>\n";
         let mut ed = Editor::new();
         ed.load_source(src).unwrap();
         assert_eq!(ed.to_svg(), src);

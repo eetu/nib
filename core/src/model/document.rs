@@ -540,10 +540,15 @@ fn union_content_bounds(doc: &SvgDocument) -> Option<(f64, f64, f64, f64)> {
 /// The viewBox to export: the declared artboard, grown to include any content drawn outside
 /// it — so a shape placed beyond the source viewBox isn't clipped when the file is reopened
 /// elsewhere. Equals the source viewBox when all content fits (→ no rewrite).
+///
+/// A canvas whose size was chosen doesn't grow: one set in nib (`view_box_explicit`), or one the
+/// file declares with its own `width` and `height`. Those are artboards: what's past the edge is
+/// cropped, as it is on screen, rather than a stray drag changing the image's size and shape
+/// wherever it's embedded. Widening one is a deliberate `SetViewBox`.
 fn export_view_box(doc: &SvgDocument) -> ViewBox {
     let vb = doc.view_box;
-    if doc.view_box_explicit {
-        return vb; // a chosen size crops; see `SvgDocument::view_box_explicit`
+    if doc.view_box_explicit || sized(doc) {
+        return vb;
     }
     match union_content_bounds(doc) {
         Some((x0, y0, x1, y1)) => {
@@ -558,6 +563,21 @@ fn export_view_box(doc: &SvgDocument) -> ViewBox {
         }
         None => vb,
     }
+}
+
+/// The root `<svg>` says how big the image is: a `width` and a `height`, neither a percentage.
+fn sized(doc: &SvgDocument) -> bool {
+    let Some(crate::model::tree::Node::Element { attrs, .. }) = doc.tree.as_ref().map(|t| &t.root)
+    else {
+        return false;
+    };
+    ["width", "height"].iter().all(|key| {
+        attrs
+            .iter()
+            .find(|(k, _)| k == key)
+            .and_then(|(_, v)| length(v))
+            .is_some_and(|(n, unit)| n > 0.0 && unit != "%")
+    })
 }
 
 fn round3(n: f64) -> f64 {
