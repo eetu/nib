@@ -1,6 +1,6 @@
 {
   "name": "@anarkisti/nib-linux-x64",
-  "version": "0.2.2",
+  "version": "0.3.0",
   "description": "The Linux x64 binary for @anarkisti/nib.",
   "license": "MIT",
   "repository": {

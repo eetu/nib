@@ -9,7 +9,7 @@ resolver = "3"
 # One version for the whole workspace; `frontend/package.json` mirrors it. `/api/version` reports
 # both halves, so a deployed instance says exactly what it is.
 [workspace.package]
-version = "0.2.2"
+version = "0.3.0"
 license = "MIT"
 
 [profile.release]
