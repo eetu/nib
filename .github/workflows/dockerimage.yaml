@@ -38,6 +38,9 @@ permissions:
 
 jobs:
   build:
+    # A release pull request changes only version numbers; its tree is built minutes later as
+    # the release itself.
+    if: "!startsWith(github.head_ref, 'release/')"
     runs-on: ubuntu-latest
     steps:
       - name: Checkout
@@ -98,6 +101,17 @@ jobs:
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
 
+      # Ship tags main's head, so a release's build is also `:main`: one build, not the same tree
+      # twice. Only while the tag is main's head, so a rerun of an older tag can't roll it back.
+      - name: Is the tag main's head?
+        id: head
+        if: steps.gate.outputs.image == 'true' && startsWith(github.ref, 'refs/tags/v')
+        run: |
+          git fetch --depth=1 origin main
+          if [[ "$(git rev-parse FETCH_HEAD)" == "$GITHUB_SHA" ]]; then
+            echo "main=true" >> "$GITHUB_OUTPUT"
+          fi
+
       - name: Image metadata
         id: meta
         if: steps.gate.outputs.image == 'true'
@@ -106,6 +120,7 @@ jobs:
           images: ${{ env.REGISTRY }}/${{ env.IMAGE }}
           tags: |
             type=ref,event=branch
+            type=raw,value=main,enable=${{ steps.head.outputs.main == 'true' }}
             type=semver,pattern={{version}}
             # Rolling aliases: `0` follows the latest v0.x.y, `0.1` the latest v0.1.x — so a host
             # can pin a major (or minor) and pick up releases without an IaC edit per bump.
