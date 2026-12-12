@@ -170,10 +170,14 @@ Per-area detail in `frontend/CLAUDE.md`.
   escaped, wrong for a size someone picked, since cropping is the entire point of setting a
   smaller canvas. So an explicit size exports verbatim and the net is off; it also always rewrites
   the emitted attribute, because then the declared box *is* the computed one and the only stale
-  copy left is in the source text. Growth measures **ink** (tight curve bounds through each
-  shape's frame, hidden/deleted skipped), not control handles, which routinely overshoot a curve.
-  Either way **`width`/`height` scale with the box** (by new over declared, keeping the unit, `%`
-  left alone): a viewBox that grows under a fixed width renders the same drawing smaller.
+  copy left is in the source text. **A file that declares its own `width` and `height` is just as
+  chosen** (`sized`): it's an artboard, so content past the edge is cropped rather than one stray
+  drag changing the image's size and aspect wherever it's embedded; widening it is a deliberate
+  `SetViewBox` ("fit canvas to artwork"). So growth is for a viewBox-only drawing, and measures
+  **ink** (tight curve bounds through each shape's frame, hidden/deleted skipped), not control
+  handles, which routinely overshoot a curve. A `SetViewBox` **scales `width`/`height` with the
+  box** (by new over declared, keeping the unit, `%` left alone): a box widened under a fixed width
+  would render the same drawing smaller.
 - **Two coordinate systems in the canvas.** Artwork is drawn in a scaled `<g>`
   (document units); the editing overlay is drawn in screen space so handles stay
   a constant pixel size at any zoom. `viewport.toScreen/toDoc` bridge them.
@@ -668,8 +672,11 @@ client-side pro pillars, all running on the core):
     (identical `uid`s), so ops — structural uid-ops included — replay correctly; no snapshot
     resync. The **writer is latest-wins**: a burst of ops is one write of the newest state, under
     an io lock so a rename/delete/outside-change never interleaves with it. **Echo guard:** the
-    session remembers the hashes of what it wrote (a ring of 16); the watcher seeing a hash it
-    doesn't know is an **edit from outside, and the disk wins** — the session reloads from it,
+    session remembers the hash of the file as it last wrote or read it (`on_disk`), and the watcher
+    or a writer finding anything else on disk is an **edit from outside, and the disk wins**. Only
+    the latest hash: a `git restore` to a version nib wrote earlier is someone else's change too,
+    and remembering older hashes would let it pass as nib's own, so the next save would write over
+    the restore. The session reloads from it,
     nib's version goes to the trash, every client gets a reload + notice. Rename keeps the session
     (clients get `moved`); delete closes it (clients get `gone` and keep a local copy). **Undo is
     the file's**: a connected tab's ⌘Z sends `{history}` over the socket and the server steps the

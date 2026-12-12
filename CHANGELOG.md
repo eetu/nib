@@ -6,6 +6,17 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+### Changed
+
+- **A file with its own `width` and `height` keeps its size.** Content past the edge is cropped on
+  export, as it is on screen; widen the canvas with "fit canvas to artwork" or the canvas size. A
+  drawing with only a viewBox still grows to fit.
+
+### Fixed
+
+- Restoring a file to an earlier version (`git restore`) while it's open shows the restored
+  version, and the next edit no longer writes over it.
+
 ## [0.2.2] - 2026-12-11
 
 ### Changed

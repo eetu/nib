@@ -9,12 +9,14 @@
 //! a handful of times, and never out of order. Rename and delete take the same I/O lock, so no
 //! write lands at a path the file has just left.
 //!
-//! **The disk is checked before every write.** The file there should be one nib wrote or read
-//! (the session keeps a short ring of those hashes); anything else was written by someone else —
-//! an editor, a formatter, `git checkout` — and the disk wins: the session reloads from it, and the
-//! version that was about to be written is kept in `.nib/trash` instead of overwriting theirs.
+//! **The disk is checked before every write.** The file there should be the one nib last wrote or
+//! read (`on_disk`); anything else was written by someone else — an editor, a formatter, `git
+//! checkout` — and the disk wins: the session reloads from it, and the version that was about to be
+//! written is kept in `.nib/trash` instead of overwriting theirs. Only the latest version counts:
+//! a `git restore` to a version nib wrote an hour ago is as much someone else's change as any
+//! other, and remembering older hashes is exactly what would let a save write over it.
 
-use std::collections::{HashMap, VecDeque};
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, LazyLock, Mutex};
@@ -124,9 +126,6 @@ fn ensure_create_uid(op: &mut serde_json::Value) {
     }
 }
 
-/// How many recent hashes of the file a session remembers as its own.
-const KNOWN: usize = 16;
-
 /// A document's generation names one wholesale replacement of it, so `PUT`'s `If-Match` can refuse
 /// a replacement that would land on top of one its author never saw. In memory only: the prefix
 /// changes per process, so a client holding a generation from before a restart is stale rather than
@@ -165,21 +164,13 @@ pub struct FileSession {
     stale_sidecar: bool,
     /// A sidecar taken from a moved file; the first write retires it.
     adopted: Option<PathBuf>,
-    known: VecDeque<String>,
+    /// The hash of the file as nib last wrote or read it.
+    on_disk: String,
     closed: bool,
     writer: Arc<Writer>,
 }
 
 impl FileSession {
-    fn remember(&mut self, hash: String) {
-        if self.known.back() != Some(&hash) {
-            self.known.push_back(hash);
-        }
-        while self.known.len() > KNOWN {
-            self.known.pop_front();
-        }
-    }
-
     /// The notice waiting for the next reader, if any.
     pub fn take_notice(&mut self) -> Option<String> {
         self.notice.take()
@@ -221,7 +212,7 @@ pub async fn open(
         return Ok(s.clone()); // someone else opened it while this one was reading
     }
     let (tx, _rx) = broadcast::channel(256);
-    let mut session = FileSession {
+    let session = FileSession {
         ws: ws.clone(),
         loc: loc.clone(),
         editor: loaded.editor,
@@ -232,11 +223,10 @@ pub async fn open(
         notice: loaded.notice,
         stale_sidecar: loaded.stale_sidecar,
         adopted: loaded.adopted,
-        known: VecDeque::new(),
+        on_disk: loaded.svg_hash,
         closed: false,
         writer: Arc::default(),
     };
-    session.remember(loaded.svg_hash);
     let session = Arc::new(Mutex::new(session));
     map.insert(loc.abs, session.clone());
     Ok(session)
@@ -259,13 +249,13 @@ struct WriteJob {
     project_id: Option<i64>,
     stale_sidecar: bool,
     adopted: Option<PathBuf>,
-    known: Vec<String>,
+    on_disk: String,
 }
 
 impl WriteJob {
     fn run(self) -> std::io::Result<Outcome> {
         match std::fs::read(&self.loc.abs) {
-            Ok(bytes) if !self.known.contains(&store::hash(&bytes)) => {
+            Ok(bytes) if store::hash(&bytes) != self.on_disk => {
                 // Theirs stays; ours goes where it can still be found.
                 self.ws.keep_in_trash(&self.loc.rel, self.svg.as_bytes())?;
                 return Ok(Outcome::External);
@@ -309,12 +299,12 @@ fn schedule_write(session: &Arc<Mutex<FileSession>>) {
                 project_id: s.project_id,
                 stale_sidecar: std::mem::take(&mut s.stale_sidecar),
                 adopted: s.adopted.take(),
-                known: s.known.iter().cloned().collect(),
+                on_disk: s.on_disk.clone(),
             }
         };
         let rel = job.loc.rel.clone();
         match tokio::task::spawn_blocking(move || job.run()).await {
-            Ok(Ok(Outcome::Written(hash))) => lock(&session).remember(hash),
+            Ok(Ok(Outcome::Written(hash))) => lock(&session).on_disk = hash,
             Ok(Ok(Outcome::External)) => {
                 reload_from_disk(
                     &session,
@@ -353,7 +343,7 @@ async fn reload_from_disk(session: &Arc<Mutex<FileSession>>, notice: String) {
             s.stale_sidecar = l.stale_sidecar;
             s.adopted = l.adopted;
             s.project_id = l.project_id.or(s.project_id);
-            s.remember(l.svg_hash);
+            s.on_disk = l.svg_hash;
             s.generation = next_generation();
             s.send(SyncMsg {
                 reload: true,
@@ -392,15 +382,15 @@ pub async fn external_change(sessions: &Sessions, abs: &Path) {
     };
     let writer = lock(&sess).writer.clone();
     let _io = writer.io.lock().await;
-    let (known, rel) = {
+    let (on_disk, rel) = {
         let s = lock(&sess);
         if s.closed {
             return;
         }
-        (s.known.clone(), s.loc.rel.clone())
+        (s.on_disk.clone(), s.loc.rel.clone())
     };
     match std::fs::read(abs) {
-        Ok(bytes) if known.contains(&store::hash(&bytes)) => {}
+        Ok(bytes) if store::hash(&bytes) == on_disk => {}
         Ok(_) => {
             reload_from_disk(
                 &sess,
@@ -760,6 +750,44 @@ mod tests {
             .flatten()
             .collect();
         assert_eq!(trashed.len(), 1, "nib's version was kept");
+    }
+
+    /// `git restore` puts back a version nib itself wrote or read earlier. That is still someone
+    /// else's change, so it shows, and the next save doesn't write over it.
+    #[tokio::test]
+    async fn a_restore_to_an_earlier_version_is_seen_and_kept() {
+        let ws = temp_ws("restore");
+        let file = ws.root().join("a.svg");
+        std::fs::write(&file, SVG).unwrap();
+        let sessions = new_sessions();
+        let sess = open(&sessions, &ws, "a.svg").await.unwrap();
+        let shapes = |s: &Arc<Mutex<FileSession>>| lock(s).editor.doc().unwrap().paths.len();
+        apply_ops(&sess, vec![rect_op()], "c").unwrap();
+        settle(&sess).await;
+        assert_eq!(shapes(&sess), 2);
+
+        // The watcher sees the restore: the canvas goes back to it.
+        let mut rx = lock(&sess).tx.subscribe();
+        std::fs::write(&file, SVG).unwrap();
+        external_change(&sessions, &file).await;
+        assert!(rx.recv().await.unwrap().reload);
+        assert_eq!(shapes(&sess), 1);
+
+        // A save racing the watcher: the restore stays, nib's version goes to the trash.
+        apply_ops(&sess, vec![rect_op()], "c").unwrap();
+        settle(&sess).await;
+        std::fs::write(&file, SVG).unwrap();
+        apply_ops(
+            &sess,
+            vec![
+                serde_json::json!({"type": "setStyle", "path": 1, "key": "fill", "value": "#0f0"}),
+            ],
+            "c",
+        )
+        .unwrap();
+        settle(&sess).await;
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), SVG);
+        assert_eq!(shapes(&sess), 1);
     }
 
     #[tokio::test]
