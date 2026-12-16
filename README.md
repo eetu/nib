@@ -1,10 +1,8 @@
 # nib
 
-> mightier than the prose.
+**▶ [Live demo](https://eetu.github.io/nib/)**
 
-<p align="center">
-  <a href="https://eetu.github.io/nib/"><strong>▶ Live demo</strong></a>
-</p>
+> mightier than the prose.
 
 <p align="center">
   <a href="https://eetu.github.io/nib/">
