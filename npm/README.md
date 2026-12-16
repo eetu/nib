@@ -30,7 +30,7 @@ For another MCP client, the same entry in `.mcp.json` form is:
 }
 ```
 
-Then ask for a drawing, such as *"draw a magnifier icon in search.svg and show it to me"*. The model
+Then ask for a drawing, such as _"draw a magnifier icon in search.svg and show it to me"_. The model
 can read the drawing as text or as a rendered image, use the editor's drawing tools and undo
 history, and put a file on your screen.
 
