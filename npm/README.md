@@ -1,12 +1,51 @@
 # @anarkisti/nib
 
-[nib](https://github.com/eetu/nib), a direct-manipulation SVG path editor, on a folder of SVGs:
-the editor in any browser, saving to the files in place, and an MCP server through which a model
-draws in the same documents while you watch.
+**▶ [Live demo](https://eetu.github.io/nib/)**
 
-0.x: the interface may change between minor versions.
+[nib](https://github.com/eetu/nib) is a direct-manipulation SVG editor. This package runs it on a
+folder of SVGs in your project. You edit in the browser, a model can draw in the same files through
+MCP, and each of you sees the other's changes as they happen.
 
-## In a Vite project
+You need Node 22 or later, on macOS or Linux. The interface may change between 0.x versions.
+
+## Connect a model
+
+Register `nib mcp` with the folder, in the project, so that everyone who clones it gets the server:
+
+```sh
+claude mcp add --transport stdio --scope project nib -- npx -y @anarkisti/nib mcp src/lib/icons
+```
+
+For another MCP client, the same entry in `.mcp.json` form is:
+
+```json
+{
+  "mcpServers": {
+    "nib": {
+      "type": "stdio",
+      "command": "npx",
+      "args": ["-y", "@anarkisti/nib", "mcp", "src/lib/icons"]
+    }
+  }
+}
+```
+
+Then ask for a drawing, such as _"draw a magnifier icon in search.svg and show it to me"_. The model
+can read the drawing as text or as a rendered image, use the editor's drawing tools and undo
+history, and put a file on your screen.
+
+`nib mcp` uses the nib that is already serving the folder, whichever port it has. If none is
+running, it serves the folder itself for the session, at `http://127.0.0.1:3062/` or at the port it
+logs.
+
+You can also register a running nib by its address. That reaches whichever folder's nib has the
+port, and the model can check which one with `list_files`:
+
+```sh
+claude mcp add --transport http nib-local http://127.0.0.1:3062/mcp
+```
+
+## Open the editor with Vite
 
 ```sh
 npm install -D @anarkisti/nib
@@ -22,8 +61,8 @@ export default defineConfig({
 });
 ```
 
-`vite dev` then starts nib on that folder at `http://127.0.0.1:3062/`, on its own origin.
-`/__nib` on the dev server redirects there, and `/__nib?file=logos/mark.svg` opens that file.
+`vite dev` then starts nib at `http://127.0.0.1:3062/` and prints its MCP address. `/__nib` on the
+dev server redirects to the editor, and `/__nib?file=logos/mark.svg` opens that file.
 
 | Option | Default       | What                                          |
 | ------ | ------------- | --------------------------------------------- |
@@ -31,55 +70,26 @@ export default defineConfig({
 | `port` | `3062`        | nib's port; when taken, nib picks another     |
 | `open` | `false`       | open the editor when the dev server starts    |
 
-## Without Vite
+## Open the editor without Vite
 
 ```sh
-npx nib serve src/lib/icons
+npx @anarkisti/nib serve src/lib/icons
 ```
 
-`--port <n>` picks the port. A second `nib serve` on a folder already being served reports the
-running server and exits.
-
-## MCP
-
-Register `nib mcp` with the folder, in the project, so everyone who clones it gets it:
-
-```sh
-claude mcp add --transport stdio --scope project nib -- npx -y @anarkisti/nib mcp src/lib/icons
-```
-
-or, in `.mcp.json`:
-
-```json
-{
-  "mcpServers": {
-    "nib": {
-      "type": "stdio",
-      "command": "npx",
-      "args": ["-y", "@anarkisti/nib", "mcp", "src/lib/icons"]
-    }
-  }
-}
-```
-
-`nib mcp` talks to the nib already serving that folder, on whatever port it took, and serves the
-folder itself for the session when none is running. The config names a folder rather than a
-port, so it reaches the right files in every checkout.
-
-A running nib can also be registered by its address,
-`claude mcp add --transport http nib-local http://127.0.0.1:3062/mcp`, which reaches whichever
-folder's nib holds 3062; `list_files` names the folder.
+Pass `--port <n>` for another port. Only one server runs per folder, so a second `nib serve` there
+reports the running one and exits. `npm install -g @anarkisti/nib` puts `nib` on your path.
 
 ## The `.nib/` folder
 
-nib keeps what an SVG can't hold (stable ids, live booleans, the backdrop) in `.nib/models/`
-beside the files. It holds only while its SVG is unchanged (an edit made outside nib, such as a
-merge or a formatter, sends nib back to the SVG), so `.nib/.gitignore` keeps it out of git, along
-with deleted and replaced files (`.nib/trash/`, 30 days) and the rest of what's local to your
-machine.
+nib keeps what an SVG can't hold, such as live booleans and the backdrop, in `.nib/models/` beside
+the files. That data is valid only while the SVG is unchanged. After an edit made outside nib, such
+as a merge or a formatter, nib starts again from the SVG.
+
+`.nib/.gitignore` keeps the folder out of git. It also holds deleted and replaced files, in
+`.nib/trash/` for 30 days.
 
 ## Platforms
 
-macOS (arm64, x64) and Linux (arm64, x64, static), each an optional dependency installed only on
-its platform. Elsewhere, build `nib-backend` (`cargo build --release -p nib-backend`) and point
-`NIB_BINARY` at it.
+Binaries are included for macOS (arm64, x64) and Linux (arm64, x64), and npm installs only the one
+for your platform. Elsewhere, build `nib-backend` with `cargo build --release -p nib-backend` and
+point `NIB_BINARY` at it.

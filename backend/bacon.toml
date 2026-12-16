@@ -1,7 +1,7 @@
 # bacon — the Rust backend dev runner (auto-reloads + streams logs on source changes).
 # `just backend` runs the `run` job through bacon; `bacon` from this dir opens the TUI.
 # Mirrors the sibling apps (../scene). The server links nib-core natively + serves the built
-# SPA (NIB_DIST, default ../frontend/dist from here) + the .svg docs API (NIB_DOCS / NIB_PORT).
+# SPA (NIB_DIST, default ../frontend/dist from here) + the .svg docs API (NIB_FILES / NIB_PORT).
 default_job = "run"
 
 [jobs.check]
