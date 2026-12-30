@@ -1,12 +1,12 @@
 <script lang="ts">
   // Settings overlay. Everything it shows is shared rune state read directly
-  // (settings — interface level + theme), no props beyond open/onClose.
+  // (settings — the theme), no props beyond open/onClose.
   import Monitor from "@lucide/svelte/icons/monitor";
   import Moon from "@lucide/svelte/icons/moon";
   import Sun from "@lucide/svelte/icons/sun";
 
   import { BACKEND } from "$lib/backend/flag";
-  import { setThemeMode, settings, setUiLevel } from "$lib/stores/settings.svelte";
+  import { setThemeMode, settings } from "$lib/stores/settings.svelte";
 
   import Modal from "./Modal.svelte";
 
@@ -15,22 +15,6 @@
 
 <Modal {open} {onClose} title="Settings" labelledBy="settings-title">
   <h2 id="settings-title">settings</h2>
-
-  <div class="setting">
-    <span class="setting-label">interface</span>
-    <div class="seg">
-      <button class:on={settings.uiLevel === "basic"} onclick={() => setUiLevel("basic")}>
-        basic
-      </button>
-      <button class:on={settings.uiLevel === "advanced"} onclick={() => setUiLevel("advanced")}>
-        advanced
-      </button>
-    </div>
-    <span class="setting-hint">
-      basic shows just touch-up tools; advanced adds shapes, path craft, booleans, gradients +
-      groups.
-    </span>
-  </div>
 
   <div class="setting">
     <span class="setting-label">theme</span>
@@ -76,11 +60,6 @@
   }
 
   .setting-label {
-    font-size: 12px;
-    color: var(--halo-text-muted);
-  }
-
-  .setting-hint {
     font-size: 12px;
     color: var(--halo-text-muted);
   }

@@ -2,7 +2,6 @@
   import Scan from "@lucide/svelte/icons/scan";
 
   import { editor } from "$lib/stores/document.svelte";
-  import { settings } from "$lib/stores/settings.svelte";
   import { type ToolId, tools } from "$lib/stores/tool.svelte";
   import { TOOL_GROUPS, type ToolGroup } from "$lib/tools";
   import { fitToView } from "$lib/view";
@@ -10,15 +9,12 @@
   // Which flyout group's popup is open (by group name), if any.
   let openGroup = $state<string | null>(null);
 
-  // Basic (touch-up) mode hides advanced groups (shape primitives); the full surface shows
-  // in advanced mode. The engine keeps every tool regardless.
-  // `subject`, not `active`: a borrowed momentary tool (the eyedropper, armed from the style
-  // panel) is an interlude — the pen it interrupted should still read as the selected tool.
-  const groups = $derived(
-    TOOL_GROUPS.filter((g) => settings.uiLevel === "advanced" || !g.advanced)
-      .map((g) => ({ ...g, tools: g.tools.filter((t) => t.inRail !== false) }))
-      .filter((g) => g.tools.length > 0),
-  );
+  // Selected is `tools.subject`, not `active`: a borrowed momentary tool (the eyedropper, armed from
+  // the style panel) is an interlude — the pen it interrupted should still read as the selected tool.
+  const groups = TOOL_GROUPS.map((g) => ({
+    ...g,
+    tools: g.tools.filter((t) => t.inRail !== false),
+  })).filter((g) => g.tools.length > 0);
 
   // A flyout group only collapses into a popup once it holds more than one tool — so a
   // single-tool "shapes" group renders as a plain button now, and gains the flyout for free

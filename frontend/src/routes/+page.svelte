@@ -10,21 +10,17 @@
   import SourceView from "$lib/components/SourceView.svelte";
   import ToolRail from "$lib/components/ToolRail.svelte";
   import TopBar from "$lib/components/TopBar.svelte";
-  import WelcomeDialog from "$lib/components/WelcomeDialog.svelte";
   import { canvas } from "$lib/stores/canvas.svelte";
   import { editor } from "$lib/stores/document.svelte";
   import { interaction } from "$lib/stores/interaction.svelte";
-  import { settings } from "$lib/stores/settings.svelte";
   import { type ToolId, tools } from "$lib/stores/tool.svelte";
   import { workspace } from "$lib/stores/workspace.svelte";
-  import { ADVANCED_TOOL_IDS, finishPen, getTool, toolShortcuts } from "$lib/tools";
+  import { finishPen, getTool, toolShortcuts } from "$lib/tools";
   import { fitToView } from "$lib/view";
 
   let pasteOpen = $state(false);
   let settingsOpen = $state(false);
   let paletteOpen = $state(false);
-  // First-run interface chooser — open until the user has ever picked a UI level (then Settings-only).
-  const welcomeOpen = $derived(!settings.uiLevelChosen);
   let dragging = $state(false);
   let fileInput = $state<HTMLInputElement | null>(null);
 
@@ -63,7 +59,7 @@
   }
 
   function onKeydown(e: KeyboardEvent) {
-    if (welcomeOpen || pasteOpen || settingsOpen || paletteOpen || typing(e.target)) return;
+    if (pasteOpen || settingsOpen || paletteOpen || typing(e.target)) return;
 
     const mod = e.metaKey || e.ctrlKey;
     const k = e.key.toLowerCase();
@@ -102,8 +98,7 @@
         // ⌘[ backward · ⌘⇧[ to back.
         e.preventDefault();
         editor.reorderSelection(false, e.shiftKey);
-      } else if (k === "g" && settings.uiLevel === "advanced") {
-        // Group / ungroup the selection — a pro feature, so inert in basic (touch-up) mode.
+      } else if (k === "g") {
         e.preventDefault();
         if (e.shiftKey) editor.ungroupSelection();
         else editor.groupSelection();
@@ -170,9 +165,7 @@
     }
 
     const tool = toolShortcuts[k];
-    // In basic (touch-up) mode, advanced-tool shortcuts are inert so you never land on an
-    // off-screen tool.
-    if (tool && (settings.uiLevel === "advanced" || !ADVANCED_TOOL_IDS.has(tool))) tools.set(tool);
+    if (tool) tools.set(tool);
     if (e.key === "0") fitToView();
   }
 
@@ -327,7 +320,6 @@
   {/if}
 </div>
 
-<WelcomeDialog open={welcomeOpen} />
 <ImportDialog open={pasteOpen} onClose={() => (pasteOpen = false)} />
 <SettingsDialog open={settingsOpen} onClose={() => (settingsOpen = false)} />
 <CommandPalette bind:open={paletteOpen} />

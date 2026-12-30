@@ -24,8 +24,7 @@
     // Listen before restoring: a `show` waiting for this tab arrives on connect, and it wins over
     // whatever the tab had open last time.
     sync.listen();
-    // Bounded by the caller's own list, so a file since deleted is a no-op.
-    if (sync.path === null) await sync.restore(account.me.files.map((f) => f.path));
+    await sync.restore(account.me.files);
   });
 
   const link = $derived.by(() => {

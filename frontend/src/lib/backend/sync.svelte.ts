@@ -4,7 +4,8 @@
 // Only imported behind `BACKEND`. A `.svelte.ts` module so the reactive `$state` compiles.
 
 import { base } from "$app/paths";
-import { FileConflict, type FileDoc, getFile, putFile } from "$lib/backend/client";
+import { FileConflict, type FileDoc, type FileMeta, getFile, putFile } from "$lib/backend/client";
+import { firstFile } from "$lib/backend/first-file";
 import { askConfirm } from "$lib/confirm.svelte";
 import { loadState, removeState, saveState } from "$lib/persistence";
 import { canvas } from "$lib/stores/canvas.svelte";
@@ -177,6 +178,7 @@ class FileSync {
 
   async #load(path: string): Promise<void> {
     const doc = await getFile(path);
+    await editor.ready; // until then a model loads into nothing
     // The latest request wins: a `show` arriving while a reload restores the previous file must
     // not be overwritten when the slower fetch lands.
     if (this.#inflight?.path !== path) return;
@@ -185,23 +187,28 @@ class FileSync {
   }
 
   /**
-   * Re-open whatever was being edited before the page reloaded — or the file the URL names
-   * (`?file=`, how the Vite plugin links straight to one).
+   * Put a file on the canvas as the page loads: the one the URL names (`?file=`, how the Vite
+   * plugin links straight to one), else `firstFile`'s.
    *
    * The server's copy wins, deliberately: it's what every other client and the LLM are working
    * from, and a local copy that drifted while detached is exactly what must not be pushed over it.
-   * Bounded by the caller's own file list, so a deleted path quietly does nothing.
    */
-  async restore(known: readonly string[]): Promise<void> {
+  async restore(files: readonly FileMeta[]): Promise<void> {
     const url = new URL(location.href);
     const asked = url.searchParams.get("file");
     if (asked !== null) {
       url.searchParams.delete("file");
       history.replaceState(history.state, "", url);
     }
-    const path = asked ?? loadState<string>(FILE_KEY);
-    if (path === null || !known.includes(path)) {
-      if (asked !== null) this.error = `no file named ${asked}`;
+    await editor.ready; // the last session is back, so an empty canvas is really empty
+    if (this.path !== null || this.#inflight) return; // a `show` or a click got here first
+    if (asked !== null && !files.some((f) => f.path === asked)) {
+      this.error = `no file named ${asked}`;
+      removeState(FILE_KEY);
+      return;
+    }
+    const path = asked ?? firstFile(files, loadState<string>(FILE_KEY), editor.hasDocument);
+    if (path === null) {
       removeState(FILE_KEY);
       return;
     }

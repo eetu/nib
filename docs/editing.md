@@ -22,8 +22,6 @@
   the source directly, save in place or download, and revert to the saved file. The header sets the
   backdrop behind the drawing.
 
-The editor starts in *advanced* mode. *Basic*, in Settings, leaves only the touch-up tools.
-
 ## What saving does to a file
 
 nib writes one element per line, in the file's own indentation. A path you didn't touch keeps its

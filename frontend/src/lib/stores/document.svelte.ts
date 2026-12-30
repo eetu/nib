@@ -144,6 +144,12 @@ function offsetSubpaths(subpaths: Subpath[], dx: number, dy: number): void {
  */
 class DocumentStore {
   #wasm: WasmEditor | null = null;
+  #markReady: () => void = () => {};
+  /** Resolves once the engine is up with the last session on it. The page mounts before that, and
+   *  until then every load does nothing. */
+  readonly ready = new Promise<void>((resolve) => {
+    this.#markReady = resolve;
+  });
 
   // Reactive mirror of the WASM state, refreshed by #sync() after each mutation. A shape inside a
   // transformed group appears here in document coordinates (its own kept as `ownSubpaths`), since
@@ -254,6 +260,7 @@ class DocumentStore {
         this.#sync();
       }
     }
+    this.#markReady();
   }
 
   /** Pull the render snapshot from the core into the reactive mirror (not `dirty`). */

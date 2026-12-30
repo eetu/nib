@@ -24,9 +24,7 @@
   import { pathToD } from "$lib/model/path";
   import type { PathElement, RenderNode } from "$lib/model/types";
   import { editor } from "$lib/stores/document.svelte";
-  import { settings } from "$lib/stores/settings.svelte";
 
-  const advanced = $derived(settings.uiLevel === "advanced");
   const doc = $derived(editor.doc);
 
   let collapsed = $state<string[]>([]);
@@ -98,21 +96,16 @@
       { label: "send backward", run: () => editor.reorderNode(uid, false) },
       { label: "send to back", run: () => editor.reorderNodeExtreme(uid, false) },
     ];
-    // Live-boolean ops are a pro feature. In basic (touch-up) mode they stay listed but grey,
-    // saying where they live — a verb that vanishes teaches that it doesn't exist.
     for (const op of ["union", "subtract", "intersect", "exclude"] as const) {
       items.push({
         label: op,
-        hint: n.booleanOp === op ? "on" : advanced ? undefined : "advanced mode",
-        disabled: !advanced,
+        hint: n.booleanOp === op ? "on" : undefined,
         run: () => editor.setNodeBoolean(uid, op),
       });
     }
     if (n.booleanOp)
       items.push({
         label: "flatten (plain group)",
-        disabled: !advanced,
-        hint: advanced ? undefined : "advanced mode",
         run: () => editor.setNodeBoolean(uid, null),
       });
     items.push({ label: "ungroup", run: () => editor.ungroupNode(uid) });
@@ -484,7 +477,7 @@
   {/if}
 {/snippet}
 <section class="layers">
-  {#if editor.selectedPaths.length > 1 && advanced}
+  {#if editor.selectedPaths.length > 1}
     <div class="lhead">
       <button
         class="ghost-btn"

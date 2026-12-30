@@ -29,14 +29,15 @@ src/lib/persistence/ the localStorage adapter the stores rehydrate from, + the I
 src/lib/stores/     rune stores: document (a facade over the WASM Editor), canvas (wraps the
                     gesture machine), viewport, tool, workspace, interaction, settings
 src/lib/backend/    connected mode only (VITE_NIB_BACKEND), reached by dynamic import: the
-                    REST client, FileSync (the open file's socket + the tab channel), account
+                    REST client, FileSync (the open file's socket + the tab channel),
+                    first-file (which file a page opens by itself), account
 src/lib/menu.svelte.ts, confirm.svelte.ts
                     the one context menu (openMenu) and askConfirm, both rendered at the root
 src/lib/components/ EditorCanvas, Overlay, ToolRail, TopBar (+ BackdropSwitch, FileLink),
                     SidePanel (the navigator: Layers · files as tabs — FileList for a local
                     folder, FilesPanel when connected), Inspector (the subject panel),
                     SourceView, CommandPalette; Modal and the dialogs on it (Import, Settings,
-                    AccountSettings, Welcome, Confirm); ContextMenu, Popover; controls
+                    AccountSettings, Confirm); ContextMenu, Popover; controls
                     (ColorInput, PaintInput, Switch); Wordmark
 src/routes/         +layout (tokens + global control base), +page (composition root + keys)
 e2e/                Playwright smoke (Chromium full; WebKit + Firefox the @cross subset)
