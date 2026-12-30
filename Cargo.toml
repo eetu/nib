@@ -12,6 +12,14 @@ resolver = "3"
 version = "0.3.0"
 license = "MIT"
 
+# Debug builds keep line tables (file:line in backtraces) for this workspace's crates and
+# no debuginfo for dependencies, which a debugger then can't step through.
+[profile.dev]
+debug = "line-tables-only"
+
+[profile.dev.package."*"]
+debug = false
+
 [profile.release]
 # Small, fast WASM: optimize for size, strip, fat LTO. Matters because the .wasm
 # ships to the browser alongside the SPA.
