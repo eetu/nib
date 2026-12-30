@@ -6,6 +6,11 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+### Fixed
+
+- `nib serve`, `nib mcp` and the Vite plugin no longer answer every request with "internal
+  error" once they have run for 10 to 30 minutes.
+
 ## [0.3.0] - 2026-12-12
 
 ### Changed
