@@ -31,8 +31,10 @@ const fail = (why) => {
 
 const STUB = `#!/usr/bin/env node
 // Stands in for nib-backend: answers \`serve\` as it does. NIB_STUB says how: "own" keeps serving,
-// "reused" reports another server and exits, "fail" exits before serving.
+// saying back whatever it is asked; "reused" reports another server, one with its page at the root,
+// and exits; "fail" exits before serving.
 const { appendFileSync } = require("node:fs");
+const { createServer } = require("node:http");
 const args = process.argv.slice(2);
 const mode = process.env.NIB_STUB ?? "reused";
 if (mode === "fail") {
@@ -42,13 +44,39 @@ if (mode === "fail") {
 const at = args.indexOf("--port");
 const port = Number(process.env.NIB_STUB_PORT ?? (at >= 0 ? args[at + 1] : 3062));
 if (process.env.NIB_STUB_PIDS) appendFileSync(process.env.NIB_STUB_PIDS, process.pid + "\\n");
-const url = "http://127.0.0.1:" + port + "/";
-console.log(JSON.stringify({ url, mcp: url + "mcp", port, root: args[1], reused: mode === "reused", args }));
-if (mode === "own") setInterval(() => {}, 1 << 30);
+const origin = "http://127.0.0.1:" + port;
+const base = mode === "own" ? args[args.indexOf("--base") + 1] : "";
+const say = () =>
+  console.log(
+    JSON.stringify({
+      url: origin + base + "/",
+      mcp: origin + "/mcp",
+      port,
+      root: args[1],
+      reused: mode === "reused",
+      args,
+    }),
+  );
+if (mode === "own") {
+  const server = createServer(async (req, res) => {
+    let body = "";
+    for await (const chunk of req) body += chunk;
+    const { method, url, headers } = req;
+    res.end(JSON.stringify({ method, url, headers, body }));
+  });
+  server.on("upgrade", (req, socket) => {
+    socket.on("error", () => {});
+    socket.write("HTTP/1.1 101 Switching Protocols\\r\\nupgrade: websocket\\r\\nconnection: Upgrade\\r\\n\\r\\n");
+    socket.pipe(socket);
+  });
+  server.listen(port, "127.0.0.1", say);
+} else say();
 `;
 
 const PROBE = `
 import { readFileSync } from "node:fs";
+import { request } from "node:http";
+import { networkInterfaces } from "node:os";
 import { setTimeout as sleep } from "node:timers/promises";
 
 import nib from "@anarkisti/nib/vite";
@@ -59,12 +87,33 @@ const lines = [];
 const logger = createLogger("info");
 for (const level of ["info", "warn", "error"]) logger[level] = (msg) => lines.push(level + ": " + msg);
 
-async function dev(options) {
+/** One request as no browser would send it: to any address, with any host and origin. */
+const ask = (server, path, { to = "127.0.0.1", method = "GET", headers = {}, body } = {}) =>
+  new Promise((resolve, reject) => {
+    const { port } = server.httpServer.address();
+    const req = request({ host: to, port, path, method, headers, agent: false });
+    req.on("error", reject);
+    req.on("response", async (res) => {
+      let text = "";
+      for await (const chunk of res) text += chunk;
+      resolve({ status: res.statusCode, text });
+    });
+    req.on("upgrade", (_, socket) => {
+      socket.once("data", (data) => {
+        socket.destroy();
+        resolve({ status: 101, text: String(data) });
+      });
+      socket.write("ping");
+    });
+    req.end(body);
+  });
+
+async function dev(options, host = "127.0.0.1") {
   const server = await createServer({
     configFile: false,
     customLogger: logger,
     optimizeDeps: { noDiscovery: true },
-    server: { host: "127.0.0.1", port: 0 },
+    server: { host, port: 0 },
     plugins: [nib(options)],
   });
   await server.listen();
@@ -83,28 +132,74 @@ if (process.env.NIB_SMOKE_REAL) {
   const stub = process.env.NIB_BINARY;
   delete process.env.NIB_BINARY;
   const real = await dev({ root: "icons" });
-  const to = (await real.get("/__nib")).headers.get("location");
-  if (!to) fail("/__nib did not redirect to the real nib: " + lines.join("\\n"));
-  const page = await fetch(to);
+  const page = await real.get("/__nib/");
   const type = page.headers.get("content-type") ?? "";
-  if (page.status !== 200 || !type.includes("text/html")) fail(to + " answered " + page.status + " " + type);
+  if (page.status !== 200 || !type.includes("text/html")) {
+    fail("/__nib/ answered " + page.status + " " + type + ": " + lines.join("\\n"));
+  }
+  const html = await page.text();
+  if (!html.includes("smoke stand-in")) {
+    // Built for another path, the page would ask the dev server's root for its scripts.
+    const script = /"(\\/__nib\\/_app\\/[^"]+\\.js)"/.exec(html)?.[1];
+    if (!script) fail("the editor was not built for /__nib");
+    const js = (await real.get(script)).headers.get("content-type") ?? "";
+    if (!js.includes("javascript")) fail(script + " came as " + js);
+  }
+  const files = await (await real.get("/__nib/api/files")).json();
+  if (files[0]?.path !== "dot.svg") fail("the real nib listed " + JSON.stringify(files));
+  const { mcp } = await (await real.get("/__nib/api/me")).json();
+  const own = new URL("/status", mcp);
+  if (!(await fetch(own)).ok) fail(own + " did not answer");
   await real.server.close();
-  await until(() => fetch(to).then(() => false, () => true), "closing the dev server left nib running");
-  console.log("publish-smoke: the real nib-backend served the editor at " + to);
+  await until(() => fetch(own).then(() => false, () => true), "closing the dev server left nib running");
+  console.log("publish-smoke: the real nib-backend served the editor at /__nib/");
   process.env.NIB_BINARY = stub;
 }
 
 process.env.NIB_STUB = "own";
-const own = await dev({ root: "icons", port: 39999 });
-let res = await own.get("/__nib?file=logos/a.svg");
-if (res.status !== 302 || res.headers.get("location") !== "http://127.0.0.1:39999/?file=logos/a.svg") {
-  fail("/__nib answered " + res.status + " " + res.headers.get("location"));
+const own = await dev({ root: "icons", port: 39999 }, "0.0.0.0");
+const { port } = own.server.httpServer.address();
+const mine = { host: "localhost:" + port, origin: "http://localhost:" + port };
+let res = await ask(own.server, "/__nib?file=logos/a.svg", { headers: { host: mine.host } });
+let said = JSON.parse(res.text);
+if (said.url !== "/__nib/?file=logos/a.svg" || said.headers.host !== "127.0.0.1:39999") {
+  fail("nib was asked for " + res.text);
 }
+res = await ask(own.server, "/__nib/api/files/a.svg", {
+  method: "PUT",
+  headers: { ...mine, "if-match": "3" },
+  body: "<svg/>",
+});
+said = JSON.parse(res.text);
+if (said.method !== "PUT" || said.body !== "<svg/>" || said.headers["if-match"] !== "3") {
+  fail("a write reached nib as " + res.text);
+}
+const socket = { connection: "Upgrade", upgrade: "websocket" };
+res = await ask(own.server, "/__nib/ws/me", { headers: { ...mine, ...socket } });
+if (res.status !== 101 || res.text !== "ping") fail("a socket answered " + res.status + " " + res.text);
+
+// nib trusts whatever is passed on to it, so nobody else's may be.
+const lan = Object.values(networkInterfaces()).flat().find((a) => a.family === "IPv4" && !a.internal);
+const strangers = {
+  "another site's page": { headers: { ...mine, origin: "http://evil.example" } },
+  "a name made to point here": { headers: { host: "evil.example", origin: "http://evil.example" } },
+  ...(lan && { "the network": { to: lan.address, headers: mine } }),
+};
+for (const [who, how] of Object.entries(strangers)) {
+  for (const extra of [{}, socket]) {
+    const { status } = await ask(own.server, "/__nib/ws/me", { ...how, headers: { ...how.headers, ...extra } });
+    if (status !== 403) fail(who + " was answered " + status + (extra === socket ? " for a socket" : ""));
+  }
+}
+if (!lan) console.log("publish-smoke: no network here, so requests from it were not tried");
+await until(() => lines.some((l) => l.includes("nib:     " + mine.origin + "/__nib/")), "no line for the editor");
 const [pid] = pids();
 if (!alive(pid)) fail("nib stopped while the dev server ran");
 await own.server.restart();
 if (pids().length !== 1 || !alive(pid)) fail("a restarted dev server did not keep its nib");
-if ((await own.get("/__nib")).status !== 302) fail("/__nib did not redirect after a restart");
+if ((await own.get("/__nib")).status !== 200) fail("/__nib did not answer after a restart");
+res = await ask(own.server, "/__nib/ws/me", { headers: { ...mine, ...socket } });
+if (res.status !== 101) fail("a socket answered " + res.status + " after a restart");
 await own.server.close();
 await until(() => !alive(pid), "closing the dev server left nib running");
 if (!lines.some((l) => l.includes("claude mcp add --transport stdio --scope project nib -- npx -y @anarkisti/nib mcp"))) {
@@ -115,7 +210,7 @@ process.env.NIB_STUB = "reused";
 process.env.NIB_STUB_PORT = "40000";
 const reused = await dev({ root: "icons", port: 39999 });
 res = await reused.get("/__nib");
-if (res.headers.get("location") !== "http://127.0.0.1:40000/") fail("a reused nib was not redirected to");
+if (res.headers.get("location") !== "http://127.0.0.1:40000/") fail("a nib at the root was not redirected to");
 await reused.server.close();
 if (!lines.some((l) => l.includes("already running"))) fail("a reused nib was not said to be");
 if (!lines.some((l) => l.startsWith("warn:") && l.includes("39999 is taken"))) fail("no warning for the port");
@@ -127,7 +222,7 @@ const body = await res.text();
 if (res.status !== 502 || !body.includes("cannot serve this folder")) fail("a failed nib answered " + res.status + " " + body);
 await failing.server.close();
 
-console.log("publish-smoke: the plugin starts, shares, redirects to and stops nib");
+console.log("publish-smoke: the plugin starts, shares, stands in for and stops nib");
 `;
 
 const CHECK = `import nib, { type Options } from "@anarkisti/nib/vite";

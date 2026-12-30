@@ -22,6 +22,7 @@ use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::sync::Mutex;
 use tokio::task::JoinSet;
 
+use crate::config::Page;
 use crate::local::{self, Claim};
 
 const SESSION: &str = "mcp-session-id";
@@ -40,7 +41,7 @@ struct Link {
 struct Proxy {
     dir: PathBuf,
     port: Option<u16>,
-    dist: Option<PathBuf>,
+    page: Page,
     http: reqwest::Client,
     link: Mutex<Link>,
     /// The client's `initialize`, replayed to open a session on a nib that replaced the first.
@@ -50,7 +51,7 @@ struct Proxy {
     serving: AtomicBool,
 }
 
-pub async fn mcp(dir: PathBuf, port: Option<u16>, dist: Option<PathBuf>) -> Result<(), String> {
+pub async fn mcp(dir: PathBuf, port: Option<u16>, page: Page) -> Result<(), String> {
     let http = reqwest::Client::builder()
         .no_proxy()
         .connect_timeout(Duration::from_secs(2))
@@ -59,7 +60,7 @@ pub async fn mcp(dir: PathBuf, port: Option<u16>, dist: Option<PathBuf>) -> Resu
     let proxy = Arc::new(Proxy {
         dir,
         port,
-        dist,
+        page,
         http,
         link: Mutex::new(Link {
             url: String::new(),
@@ -124,7 +125,7 @@ impl Proxy {
             }
             Claim::Mine(lock) => {
                 let (nib, running) =
-                    local::start(root, files, lock, self.port, self.dist.clone()).await?;
+                    local::start(root, files, lock, self.port, self.page.clone()).await?;
                 tokio::spawn(async move {
                     if let Err(e) = running.await {
                         tracing::error!("nib stopped: {e}");

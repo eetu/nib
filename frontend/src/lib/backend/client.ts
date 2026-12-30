@@ -43,6 +43,8 @@ export type Me = {
   local: boolean;
   /** The folder a local nib edits. */
   root?: string;
+  /** A local nib's MCP endpoint. */
+  mcp?: string;
   files: FileMeta[];
 };
 

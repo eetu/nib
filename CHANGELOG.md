@@ -6,10 +6,17 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+### Changed
+
+- **The Vite plugin serves the editor at `/__nib/` on the app's own port**, over https too, instead
+  of redirecting to nib's port. It answers only on your machine, also under `vite --host`. MCP stays
+  on nib's port.
+
 ### Fixed
 
 - `nib serve`, `nib mcp` and the Vite plugin no longer answer every request with "internal
   error" once they have run for 10 to 30 minutes.
+- The live demo installs as an app with its icon, and opens at the editor.
 
 ## [0.3.0] - 2026-12-12
 

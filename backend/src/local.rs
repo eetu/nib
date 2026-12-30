@@ -26,7 +26,7 @@ use notify_debouncer_full::{DebounceEventResult, Debouncer, RecommendedCache, ne
 use serde::{Deserialize, Serialize};
 use tokio::net::TcpListener;
 
-use crate::config::Config;
+use crate::config::{Config, Page};
 use crate::oidc::OidcLazy;
 use crate::session::{self, Sessions};
 use crate::store::Files;
@@ -95,7 +95,7 @@ pub fn claim(files: &Files, root: &Path) -> Result<Claim, String> {
 /// A server that is listening, and the future that runs it until it's asked to stop.
 pub type Running = Pin<Box<dyn Future<Output = Result<(), String>> + Send>>;
 
-pub async fn serve(dir: PathBuf, port: Option<u16>, dist: Option<PathBuf>) -> Result<(), String> {
+pub async fn serve(dir: PathBuf, port: Option<u16>, page: Page) -> Result<(), String> {
     let (root, files) = open_folder(&dir)?;
     let lock = match claim(&files, &root)? {
         Claim::Mine(lock) => lock,
@@ -105,7 +105,7 @@ pub async fn serve(dir: PathBuf, port: Option<u16>, dist: Option<PathBuf>) -> Re
             return Ok(());
         }
     };
-    let (announce, running) = start(root, files, lock, port, dist).await?;
+    let (announce, running) = start(root, files, lock, port, page).await?;
     println!("{}", serde_json::to_string(&announce).unwrap_or_default());
     let _ = std::io::stdout().flush();
     running.await
@@ -118,12 +118,12 @@ pub async fn start(
     files: Files,
     mut lock: File,
     port: Option<u16>,
-    dist: Option<PathBuf>,
+    page: Page,
 ) -> Result<(Announce, Running), String> {
     let listener = bind(port).await?;
     let port = listener.local_addr().map_err(|e| e.to_string())?.port();
     let announce = Announce {
-        url: format!("http://127.0.0.1:{port}/"),
+        url: format!("http://127.0.0.1:{port}{}/", page.base),
         mcp: format!("http://127.0.0.1:{port}/mcp"),
         port,
         root: root.display().to_string(),
@@ -138,7 +138,7 @@ pub async fn start(
     let user = db::ensure_local_user(&pool)
         .await
         .map_err(|e| e.to_string())?;
-    let cfg = Arc::new(Config::local(root.clone(), port, dist));
+    let cfg = Arc::new(Config::local(root.clone(), port, page));
     let sessions = session::new_sessions();
     session::spawn_evictor(sessions.clone());
     let tabs = Tabs::default();

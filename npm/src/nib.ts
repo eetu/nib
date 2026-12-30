@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 import { spawn } from "node:child_process";
 
-import { APP, binaryPath } from "./binary.ts";
+import { binaryPath, EDITOR } from "./binary.ts";
 
 /** `serve` or `mcp` without `--dist` serves the editor this package ships. */
 function withEditor(args: string[]): string[] {
@@ -10,7 +10,7 @@ function withEditor(args: string[]): string[] {
   if (!serves || rest.some((a) => a === "--dist" || a.startsWith("--dist="))) {
     return args;
   }
-  return [command, "--dist", APP, ...rest];
+  return [command, ...EDITOR, ...rest];
 }
 
 function main(args: string[]) {

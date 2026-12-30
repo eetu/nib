@@ -511,8 +511,8 @@ Per-area detail in `frontend/CLAUDE.md`.
   deprecated once a real version is out.
 - Yarn is the repo-vendored release (no corepack); recipes invoke it via node.
 - **Pages deploy:** a project page lives under `/nib/`, so the Pages build sets
-  `BASE_PATH=/nib` (→ `paths.base` in `svelte.config.js`); dev + any future
-  backend build stay at the root (`BASE_PATH` unset). Manual asset links in
+  `BASE_PATH=/nib` (→ `paths.base` in `svelte.config.js`), as the npm package's sets `/__nib`;
+  dev + the deployed backend's build stay at the root (`BASE_PATH` unset). Manual asset links in
   `app.html` use `%sveltekit.assets%` so they resolve under the base. The
   workflow copies `index.html`→`404.html` for deep-link fallback; `.nojekyll`
   ships from `static/`.
@@ -752,7 +752,7 @@ client-side pro pillars, all running on the core):
     asking first and opening nib second is the natural order. It takes a **`backdrop`**
     (`dark`/`light`/`#rrggbb`/`none`), applied before the switch so the tab opens on it: showing a
     dark-theme logo on dark is what lets the human and the LLM judge it on what it sits on.
-  - **Local mode** (`local.rs`, `nib-backend serve <dir> [--port] [--dist]`): one folder, one
+  - **Local mode** (`local.rs`, `nib-backend serve <dir> [--port] [--dist] [--base]`): one folder, one
     implicit user, no sign-in — **reaching the loopback port is the credential**, so what can reach
     it is the whole security question. It binds `127.0.0.1` only, and the `trust` middleware
     refuses the two ways a web page could still get in: a **DNS name rebound** to 127.0.0.1
@@ -767,7 +767,10 @@ client-side pro pillars, all running on the core):
     stderr. A `notify` watcher (250ms debounce) feeds `external_change` + the tab `files` signal.
     SIGINT/SIGTERM/SIGHUP stop it, with a 2s grace before exit, since an open tab's socket never
     ends on its own. `local::{open_folder, claim, start}` are the pieces `serve` is made of, so
-    `nib mcp` runs the same server. Plan + review: `~/.claude/plans/nib-vite-plugin.md`.
+    `nib mcp` runs the same server. **`--base`** is the path the SPA in `--dist` was built for
+    (`BASE_PATH`): the page and every route are served under it, `/` redirects there, and the routes
+    stay at the root too, where `/mcp` is registered. The npm package's is `/__nib`, on its own port
+    as on a dev server. Plan + review: `~/.claude/plans/nib-vite-plugin.md`.
   - **`nib mcp <dir>`** (`stdio.rs`): MCP on stdio, so a committed `.mcp.json` names a *folder*
     rather than a port — right in every checkout, and another project's nib holding 3062 can't
     intercept it. It resolves the folder through `.nib/lock` (`local::claim`): a live holder →
@@ -784,9 +787,12 @@ client-side pro pillars, all running on the core):
   - **`@anarkisti/nib`** (`npm/`, the esbuild/biome pattern): a wrapper package (the Vite plugin
     at `/vite`, a `nib` command, the connected-mode editor in `app/`) plus one package per
     platform (`platforms/*`, `os`/`cpu`-gated optional deps) shipping the binary as `bin/nib`. The
-    plugin spawns `nib serve`, reads the JSON line, redirects `/__nib[?file=…]` to it and logs the
-    MCP URL plus the `nib mcp <folder>` registration for the project; one nib per folder is shared
-    across a Vite restart. Versions follow the Cargo
+    plugin spawns `nib serve`, reads the JSON line, passes `/__nib/…` on to it (`forward.ts`: page,
+    API and sockets) and logs the MCP URL plus the `nib mcp <folder>` registration for the project;
+    one nib per folder is shared across a Vite restart. **What the plugin passes on reaches nib from
+    loopback**, past everything `trust` checks, so `refusal` makes those checks on the dev server:
+    the connection's address, `Host` and `Origin`, on requests and sockets alike. A nib from a release
+    with its page at the root, already serving the folder, is redirected to instead. Versions follow the Cargo
     workspace (`yarn sync-version`); `release.yaml` builds the editor once, the four binaries
     (darwin on macOS runners, linux-musl via cargo-zigbuild), smokes and publishes on a `v*` tag.
     Gate: `just npm-smoke` (with `just npm-app` + `just npm-binary` first, it runs the real

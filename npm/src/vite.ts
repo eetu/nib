@@ -1,8 +1,12 @@
+import type { IncomingMessage } from "node:http";
 import path from "node:path";
+import type { Duplex } from "node:stream";
 
-import type { Logger, Plugin } from "vite";
+import type { Logger, Plugin, ViteDevServer } from "vite";
 
-import { type Nib, serve } from "./serve.ts";
+import { BASE } from "./binary.ts";
+import { forward, forwardSocket, refusal } from "./forward.ts";
+import { type Nib, type Serving, serve } from "./serve.ts";
 
 export type Options = {
   /** The folder of SVGs to edit, relative to the Vite root. Default: the Vite root. */
@@ -13,8 +17,6 @@ export type Options = {
   open?: boolean;
 };
 
-/** On the dev server, a redirect to nib, which runs on its own origin. */
-const REDIRECT = "/__nib";
 const DEFAULT_PORT = 3062;
 
 type Shared = { nib: Nib; servers: number; crashed: string | null };
@@ -57,10 +59,21 @@ function start(key: string, root: string, port: number | undefined, log: Logger)
   return shared;
 }
 
-async function announce(nib: Nib, port: number, log: Logger) {
+/**
+ * Whether the dev server can stand in for nib's own address. It can't without an HTTP server to take
+ * the page's sockets (Vite as middleware), nor for a nib already serving the folder from a release
+ * that has its page at the root.
+ */
+const standsIn = (server: ViteDevServer, at: Serving) =>
+  server.httpServer !== null && new URL(at.url).pathname === `${BASE}/`;
+
+async function announce(nib: Nib, port: number, server: ViteDevServer) {
+  const log = server.config.logger;
   try {
     const at = await nib.ready;
-    log.info(`  ➜  nib:     ${at.url}  (${at.root}${at.reused ? ", already running" : ""})`);
+    const [own] = server.resolvedUrls?.local ?? [];
+    const url = own && standsIn(server, at) ? new URL(`${BASE}/`, own).href : at.url;
+    log.info(`  ➜  nib:     ${url}  (${at.root}${at.reused ? ", already running" : ""})`);
     // Named by folder, the registration is right in every checkout and finds this nib whatever
     // port it took. Relative to where the dev server runs, which is where a client starts it.
     const folder = path.relative(process.cwd(), at.root) || ".";
@@ -80,15 +93,16 @@ async function announce(nib: Nib, port: number, log: Logger) {
 }
 
 /**
- * nib beside a Vite dev server: the editor on the folder of SVGs, with MCP, on nib's own port;
- * `/__nib` (`?file=<path in the folder>` to open one) redirects there. Dev only.
+ * nib beside a Vite dev server: the editor on the folder of SVGs at `/__nib/`
+ * (`?file=<path in the folder>` to open one), for this machine alone, and MCP on nib's own port.
+ * Dev only.
  */
 export default function nib(options: Options = {}): Plugin {
   return {
     name: "nib",
     apply: "serve",
     config() {
-      if (options.open) return { server: { open: REDIRECT } };
+      if (options.open) return { server: { open: BASE } };
     },
     configureServer(server) {
       const root = path.resolve(server.config.root, options.root ?? ".");
@@ -104,23 +118,41 @@ export default function nib(options: Options = {}): Plugin {
         mine.nib.stop();
       });
 
-      server.middlewares.use(REDIRECT, (req, res, next) => {
-        const asked = new URL(req.url ?? "/", "http://dev");
-        if ((req.method !== "GET" && req.method !== "HEAD") || asked.pathname !== "/") {
-          next();
-          return;
-        }
-        const fail = (why: string) => {
-          res.writeHead(502, { "content-type": "text/plain; charset=utf-8" });
-          res.end(`nib is not running: ${why}\n`);
+      server.middlewares.use(BASE, (req, res) => {
+        const say = (status: number, why: string) => {
+          res.writeHead(status, { "content-type": "text/plain; charset=utf-8" });
+          res.end(`${why}\n`);
         };
-        if (mine.crashed) {
-          fail(mine.crashed);
+        const fail = (why: string) => say(502, `nib is not running: ${why}`);
+        const refused = refusal(req);
+        if (refused) return say(403, refused);
+        if (mine.crashed) return fail(mine.crashed);
+        // The path within BASE, which connect has taken off.
+        const within = req.url ?? "/";
+        mine.nib.ready.then(
+          (at) => {
+            if (standsIn(server, at)) {
+              forward(req, res, { path: `${BASE}${within}`, port: at.port, fail });
+            } else {
+              const { search } = new URL(within, "http://dev");
+              res.writeHead(302, { location: new URL(search, at.url).href }).end();
+            }
+          },
+          (e: unknown) => fail(message(e)),
+        );
+      });
+
+      // Vite's own socket is on this server too, and each of the two leaves the other's be.
+      server.httpServer?.on("upgrade", (req: IncomingMessage, socket: Duplex, head: Buffer) => {
+        if (!req.url?.startsWith(`${BASE}/`)) return;
+        socket.on("error", () => socket.destroy());
+        if (refusal(req)) {
+          socket.end("HTTP/1.1 403 Forbidden\r\nconnection: close\r\ncontent-length: 0\r\n\r\n");
           return;
         }
         mine.nib.ready.then(
-          (at) => res.writeHead(302, { location: new URL(asked.search, at.url).href }).end(),
-          (e: unknown) => fail(message(e)),
+          (at) => forwardSocket(req, socket, head, at.port),
+          () => socket.destroy(),
         );
       });
 
@@ -128,10 +160,10 @@ export default function nib(options: Options = {}): Plugin {
       if (server.httpServer) {
         // After Vite's own banner, which it prints once listening.
         server.httpServer.once("listening", () => {
-          setTimeout(() => void announce(mine.nib, expected, log), 0);
+          setTimeout(() => void announce(mine.nib, expected, server), 0);
         });
       } else {
-        void announce(mine.nib, expected, log);
+        void announce(mine.nib, expected, server);
       }
     },
   };
