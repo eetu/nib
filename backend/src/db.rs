@@ -94,10 +94,14 @@ pub async fn connect(url: &str) -> Result<SqlitePool, sqlx::Error> {
 }
 
 /// A database that lives only as long as the process — `nib serve`'s, which keeps nothing but its
-/// one user. One connection, because every connection to `:memory:` is a separate database.
+/// one user. One connection, because every connection to `:memory:` is a separate database, and
+/// never expired, because the database goes with it (by default a pool closes one after 10 min
+/// idle, or 30 min in all).
 pub async fn connect_memory() -> Result<SqlitePool, sqlx::Error> {
     let pool = SqlitePoolOptions::new()
         .max_connections(1)
+        .idle_timeout(None)
+        .max_lifetime(None)
         .connect_with(SqliteConnectOptions::from_str("sqlite::memory:")?.foreign_keys(true))
         .await?;
     sqlx::migrate!("./migrations").run(&pool).await?;
@@ -245,4 +249,16 @@ pub async fn user_by_sub(pool: &SqlitePool, sub: &str) -> Result<Option<User>, s
         .bind(sub)
         .fetch_optional(pool)
         .await
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn the_memory_database_never_expires() {
+        let pool = connect_memory().await.unwrap();
+        assert_eq!(pool.options().get_idle_timeout(), None);
+        assert_eq!(pool.options().get_max_lifetime(), None);
+    }
 }
