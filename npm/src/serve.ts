@@ -1,6 +1,6 @@
 import { type ChildProcess, spawn } from "node:child_process";
 
-import { APP, binaryPath } from "./binary.ts";
+import { binaryPath, EDITOR } from "./binary.ts";
 
 /** The line `nib-backend serve` prints on stdout once it is listening. */
 export type Serving = {
@@ -38,7 +38,7 @@ export function serve(
 ): Nib {
   let child: ChildProcess;
   try {
-    const args = ["serve", root, "--dist", APP];
+    const args = ["serve", root, ...EDITOR];
     if (options.port !== undefined) args.push("--port", String(options.port));
     child = spawn(binaryPath(), args, { stdio: ["ignore", "pipe", "pipe"] });
   } catch (e) {

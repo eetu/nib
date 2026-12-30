@@ -13,7 +13,8 @@ export type Options = {
 };
 
 /**
- * nib beside a Vite dev server: the editor on the folder of SVGs, with MCP, on nib's own port;
- * `/__nib` (`?file=<path in the folder>` to open one) redirects there. Dev only.
+ * nib beside a Vite dev server: the editor on the folder of SVGs at `/__nib/`
+ * (`?file=<path in the folder>` to open one), for this machine alone, and MCP on nib's own port.
+ * Dev only.
  */
 export default function nib(options?: Options): Plugin;

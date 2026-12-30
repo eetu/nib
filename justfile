@@ -83,9 +83,9 @@ test-e2e: build
 fix:
     cd frontend && node .yarn/releases/yarn-*.cjs lint:fix
 
-# The editor for the npm package (npm/app): connected mode, served at the root of nib's origin.
+# The editor for the npm package (npm/app): connected mode, at the path nib and a dev server serve it.
 npm-app: opt-core
-    cd frontend && env -u BASE_PATH VITE_NIB_BACKEND=1 node .yarn/releases/yarn-*.cjs build
+    cd frontend && BASE_PATH=/__nib VITE_NIB_BACKEND=1 node .yarn/releases/yarn-*.cjs build
     node npm/scripts/app.mjs
 
 # This machine's nib-backend into its npm platform package, so `just npm-smoke` runs it for real.

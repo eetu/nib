@@ -103,10 +103,11 @@ jobs:
         with:
           node-version-file: frontend/.node-version
 
-      # Connected mode on, BASE_PATH unset: nib serves the editor at the root of its own origin.
+      # Connected mode on, for the path nib and a Vite dev server serve the editor at.
       - name: Build the editor
         working-directory: frontend
         env:
+          BASE_PATH: /__nib
           VITE_NIB_BACKEND: "1"
         run: |
           node .yarn/releases/yarn-*.cjs install --immutable

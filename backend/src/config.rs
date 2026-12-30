@@ -35,9 +35,34 @@ impl OidcSettings {
     }
 }
 
+/// The built SPA a local nib serves.
+#[derive(clap::Args, Clone, Default)]
+pub struct Page {
+    /// The built SPA to serve (default: `NIB_DIST`, else ../frontend/dist).
+    #[arg(long)]
+    pub dist: Option<PathBuf>,
+    /// The path the SPA was built to live under (its `BASE_PATH`), such as /__nib (default: the root).
+    #[arg(long, default_value = "", hide_default_value = true, value_parser = base_path)]
+    pub base: String,
+}
+
+/// A path to nest routes under: a leading slash, no trailing one, and nothing a router would read
+/// as a pattern.
+fn base_path(given: &str) -> Result<String, String> {
+    let base = given.trim_end_matches('/');
+    let plain = |c: char| c.is_ascii_alphanumeric() || "/-_.".contains(c);
+    if base.is_empty() || (base.starts_with('/') && base.chars().all(plain)) {
+        Ok(base.to_string())
+    } else {
+        Err("expected a path such as /__nib".to_string())
+    }
+}
+
 pub struct Config {
     pub db_url: String,
     pub dist: PathBuf,
+    /// The path the SPA in `dist` was built to live under, such as `/__nib`; empty for the root.
+    pub base: String,
     pub port: u16,
     /// Where documents live: each user's folder of files under `users/`. `NIB_FILES`, else
     /// `files/` beside the database, which puts it inside whatever volume holds the database.
@@ -68,6 +93,7 @@ impl Config {
                 .unwrap_or_else(|| beside_db(&db_url).join("files")),
             db_url,
             dist: default_dist(),
+            base: String::new(),
             port: env_nonempty("NIB_PORT")
                 .and_then(|p| p.parse().ok())
                 .unwrap_or(4321),
@@ -81,10 +107,11 @@ impl Config {
     }
 
     /// `nib serve`: the folder is the workspace and the only user is whoever reaches the port.
-    pub fn local(root: PathBuf, port: u16, dist: Option<PathBuf>) -> Self {
+    pub fn local(root: PathBuf, port: u16, page: Page) -> Self {
         Self {
             db_url: "sqlite::memory:".to_string(),
-            dist: dist.unwrap_or_else(default_dist),
+            dist: page.dist.unwrap_or_else(default_dist),
+            base: page.base,
             port,
             files_root: root,
             local: true,

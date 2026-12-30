@@ -12,7 +12,8 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 
-use axum::extract::FromRef;
+use axum::extract::{FromRef, RawQuery};
+use axum::response::Redirect;
 use axum::{
     Json, Router,
     extract::{DefaultBodyLimit, Path, State},
@@ -137,6 +138,9 @@ struct Me {
     /// The folder a local nib edits.
     #[serde(skip_serializing_if = "Option::is_none")]
     root: Option<String>,
+    /// A local nib's MCP endpoint, on its own port whichever port the page came through.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    mcp: Option<String>,
     files: Vec<FileMeta>,
 }
 
@@ -160,6 +164,7 @@ async fn me(
         token_hint: user.token_hint,
         local,
         root: local.then(|| ws.root().display().to_string()),
+        mcp: local.then(|| format!("http://127.0.0.1:{}/mcp", st.cfg.port)),
         files: list(ws).await?,
     }))
 }
@@ -315,6 +320,24 @@ async fn delete_file(
     Ok(StatusCode::NO_CONTENT)
 }
 
+/// `routes` with the SPA behind them. An SPA built for `base` asks for everything under it, so it is
+/// served there with the routes beside it, and `/` leads to it; the routes answer at the root too,
+/// where MCP clients are registered.
+fn with_page(routes: Router<AppState>, spa: ServeDir<ServeFile>, base: &str) -> Router<AppState> {
+    if base.is_empty() {
+        return routes.fallback_service(spa);
+    }
+    let page = format!("{base}/");
+    // `nest` answers `/base` and all below `/base/`, but not `/base/` itself.
+    let router = Router::new()
+        .route_service(&page, spa.clone())
+        .nest(base, routes.clone().fallback_service(spa));
+    let to_page = |RawQuery(query): RawQuery| async move {
+        Redirect::temporary(&query.map_or(page.clone(), |q| format!("{page}?{q}")))
+    };
+    router.merge(routes).route("/", get(to_page))
+}
+
 /// Build the router. Split out of `main` so tests can drive the real HTTP surface — auth included —
 /// with `tower::ServiceExt::oneshot` instead of poking at the modules underneath it.
 pub fn app(state: AppState) -> Router {
@@ -360,8 +383,8 @@ pub fn app(state: AppState) -> Router {
         .route("/auth/logout", post(login::logout))
         .route("/ws/files/{*path}", get(sync::ws_handler))
         .route("/ws/me", get(tabs::ws_handler))
-        .nest_service("/mcp", mcp_service)
-        .fallback_service(spa);
+        .nest_service("/mcp", mcp_service);
+    let router = with_page(router, spa, &state.cfg.base);
 
     // Permissive CORS exists only for the dev split (the :5173 SPA calling the :4321 API). In
     // production the SPA is same-origin, and a wide-open CORS policy alongside a session cookie is
@@ -407,9 +430,8 @@ enum Cmd {
         /// Port to listen on (default 3062, or a free one if that's taken).
         #[arg(long)]
         port: Option<u16>,
-        /// The built SPA to serve (default: `NIB_DIST`, else ../frontend/dist).
-        #[arg(long)]
-        dist: Option<PathBuf>,
+        #[command(flatten)]
+        page: config::Page,
     },
     /// MCP on stdio for a folder: forwards to the nib serving it, or serves it for the session.
     Mcp {
@@ -419,9 +441,8 @@ enum Cmd {
         /// Port to serve on when no nib serves the folder yet (default 3062, or a free one).
         #[arg(long)]
         port: Option<u16>,
-        /// The built SPA to serve then (default: `NIB_DIST`, else ../frontend/dist).
-        #[arg(long)]
-        dist: Option<PathBuf>,
+        #[command(flatten)]
+        page: config::Page,
     },
 }
 
@@ -440,8 +461,8 @@ async fn main() {
         .init();
 
     let result = match Cli::parse().cmd {
-        Some(Cmd::Serve { dir, port, dist }) => local::serve(dir, port, dist).await,
-        Some(Cmd::Mcp { dir, port, dist }) => stdio::mcp(dir, port, dist).await,
+        Some(Cmd::Serve { dir, port, page }) => local::serve(dir, port, page).await,
+        Some(Cmd::Mcp { dir, port, page }) => stdio::mcp(dir, port, page).await,
         None => serve_deployed().await,
     };
     if let Err(e) = result {
@@ -541,6 +562,7 @@ mod tests {
         let cfg = Arc::new(Config {
             db_url: String::new(),
             dist: std::env::temp_dir(),
+            base: String::new(),
             port: 0,
             files_root: files_root.clone(),
             local: false,
@@ -593,6 +615,50 @@ mod tests {
     }
 
     const JSON: (&str, &str) = ("content-type", "application/json");
+
+    #[tokio::test]
+    async fn a_page_built_for_a_path_is_served_there() {
+        let pool = db::connect_memory().await.unwrap();
+        db::ensure_local_user(&pool).await.unwrap();
+        let mut st = test_state(pool);
+        let root = st.cfg.files_root.clone();
+        let dist = root.join("dist");
+        std::fs::create_dir_all(&dist).unwrap();
+        std::fs::write(dist.join("index.html"), "the editor").unwrap();
+        st.files = Arc::new(Files::local(&root).unwrap());
+        let page = config::Page {
+            dist: Some(dist),
+            base: "/__nib".to_string(),
+        };
+        st.cfg = Arc::new(Config::local(root.clone(), 3063, page));
+        let host = [("host", "127.0.0.1:3063")];
+        let at = |uri: &'static str| call(&st, "GET", uri, None, &host, Body::empty());
+
+        for uri in ["/__nib", "/__nib/", "/__nib/?file=a.svg"] {
+            assert_eq!(
+                at(uri).await,
+                (StatusCode::OK, "the editor".into()),
+                "{uri}"
+            );
+        }
+        for uri in ["/__nib/api/files", "/api/files"] {
+            assert_eq!(at(uri).await, (StatusCode::OK, "[]".into()), "{uri}");
+        }
+        let (_, me) = at("/__nib/api/me").await;
+        let me: serde_json::Value = serde_json::from_str(&me).unwrap();
+        assert_eq!(me["mcp"], "http://127.0.0.1:3063/mcp");
+
+        let req = Request::builder()
+            .uri("/?file=a.svg")
+            .header("host", "127.0.0.1:3063");
+        let res = app(st.clone())
+            .oneshot(req.body(Body::empty()).unwrap())
+            .await
+            .unwrap();
+        assert_eq!(res.status(), StatusCode::TEMPORARY_REDIRECT);
+        assert_eq!(res.headers()["location"], "/__nib/?file=a.svg");
+        let _ = std::fs::remove_dir_all(&root);
+    }
 
     async fn user_with_token(pool: &SqlitePool, sub: &str) -> (db::User, String) {
         let user = db::resolve_user(pool, sub, &format!("{sub}@example.com"), sub)

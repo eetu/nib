@@ -31,9 +31,6 @@
     });
     if (ok) await account.rotate();
   }
-
-  // A local nib trusts only this machine, so its MCP endpoint takes no token.
-  const mcpUrl = $derived(`${settings.backendUrl || location.origin}/mcp`);
 </script>
 
 {#if account.me?.local}
@@ -41,10 +38,10 @@
     <span class="setting-label">local nib</span>
     <span class="setting-hint">editing <code>{account.me.root}</code></span>
     <span class="setting-label">MCP endpoint</span>
-    <input class="field" type="text" readonly spellcheck="false" value={mcpUrl} />
+    <input class="field" type="text" readonly spellcheck="false" value={account.me.mcp} />
     <span class="setting-hint">
       no token — only this machine can reach it. add it with
-      <code>claude mcp add --transport http nib-local {mcpUrl}</code>
+      <code>claude mcp add --transport http nib-local {account.me.mcp}</code>
     </span>
   </div>
 {:else}

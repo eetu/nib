@@ -1,5 +1,5 @@
-// The editor the package ships in app/: a connected-mode SPA build (VITE_NIB_BACKEND=1, BASE_PATH
-// unset — nib serves it at the root of its own origin), copied from the given folder, by default
+// The editor the package ships in app/: a connected-mode SPA build for the path nib serves it at
+// (VITE_NIB_BACKEND=1, BASE_PATH=/__nib), copied from the given folder, by default
 // ../frontend/dist. `--check` only fails when app/ has none, so a pack never ships without it.
 import { cpSync, existsSync, rmSync } from "node:fs";
 import { join, resolve } from "node:path";

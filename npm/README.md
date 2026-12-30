@@ -61,14 +61,15 @@ export default defineConfig({
 });
 ```
 
-`vite dev` then starts nib at `http://127.0.0.1:3062/` and prints its MCP address. `/__nib` on the
-dev server redirects to the editor, and `/__nib?file=logos/mark.svg` opens that file.
+`vite dev` then serves the editor at `/__nib/`, and `/__nib/?file=logos/mark.svg` opens that file.
+It answers only on your machine, also when `vite --host` serves the rest to your network. MCP is on
+nib's own port, which `vite dev` prints.
 
-| Option | Default       | What                                          |
-| ------ | ------------- | --------------------------------------------- |
-| `root` | the Vite root | the folder of SVGs, relative to the Vite root |
-| `port` | `3062`        | nib's port; when taken, nib picks another     |
-| `open` | `false`       | open the editor when the dev server starts    |
+| Option | Default       | What                                               |
+| ------ | ------------- | -------------------------------------------------- |
+| `root` | the Vite root | the folder of SVGs, relative to the Vite root      |
+| `port` | `3062`        | nib's port, for MCP; when taken, nib picks another |
+| `open` | `false`       | open the editor when the dev server starts         |
 
 ## Open the editor without Vite
 

@@ -3,8 +3,11 @@ import { createRequire } from "node:module";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
-/** The built editor, shipped beside dist/, which `serve` is handed as `--dist`. */
-export const APP = fileURLToPath(new URL("../app", import.meta.url));
+/** Where the editor lives, on a dev server and on nib's own port: what app/ is built for. */
+export const BASE = "/__nib";
+
+/** What nib-backend is told of the built editor, shipped beside dist/. */
+export const EDITOR = ["--dist", fileURLToPath(new URL("../app", import.meta.url)), "--base", BASE];
 
 /** Where a binary is published, as `${process.platform}-${process.arch}`. */
 const PLATFORMS = ["darwin-arm64", "darwin-x64", "linux-arm64", "linux-x64"];
