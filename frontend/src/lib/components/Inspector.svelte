@@ -19,7 +19,6 @@
   import { tightBounds } from "$lib/model/geometry";
   import type { NodeType, RenderNode } from "$lib/model/types";
   import { editor } from "$lib/stores/document.svelte";
-  import { settings } from "$lib/stores/settings.svelte";
   import { tools } from "$lib/stores/tool.svelte";
   import { canReadInstalledFonts, installedFamilyNames } from "$lib/text/fonts";
   import { outlineText, warmFontFor } from "$lib/text/outline";
@@ -29,9 +28,6 @@
   import ColorInput from "./ColorInput.svelte";
   import PaintInput from "./PaintInput.svelte";
 
-  // Basic (touch-up) mode hides pro sections (arrange/align, path craft, booleans, skew,
-  // grouping, gradients); advanced shows them. Keeps basic = tweak-and-save.
-  const advanced = $derived(settings.uiLevel === "advanced");
   const doc = $derived(editor.doc);
   const sel = $derived(editor.selection);
   const node = $derived(editor.selectedNode);
@@ -323,7 +319,7 @@
 </script>
 
 <aside class="inspector">
-  {#if editor.multiSelected && advanced}
+  {#if editor.multiSelected}
     <section>
       <h2>arrange · {editor.selectedPaths.length}</h2>
       <div class="arrange">
@@ -703,7 +699,7 @@
           />
         </label>
       {/if}
-      {#if advanced && path}
+      {#if path}
         <button
           class="ghost-btn shadow-toggle"
           class:on={hasShadow}
@@ -770,30 +766,28 @@
           <FlipVertical2 size={14} /> flip v
         </button>
       </div>
-      {#if advanced}
-        <div class="pathops">
-          <button class="ghost-btn" onclick={() => editor.simplifyPath()}>simplify</button>
-          <button class="ghost-btn" onclick={() => editor.outlineStroke()}>outline stroke</button>
-        </div>
-        {#if path && path.subpaths.length > 1}
-          <button
-            class="combine-all"
-            title="release compound — split subpaths into separate, individually styleable paths"
-            onclick={() => editor.releaseCompound()}
-            >release compound</button
-          >
-        {/if}
-        <div class="offsetrow">
-          <span class="seglbl">offset</span>
-          <input type="number" step="1" bind:value={offsetDist} />
-          <button class="ghost-btn" onclick={() => editor.offsetPath(offsetDist)}>apply</button>
-        </div>
-        <div class="pairrow">
-          <span class="rlbl">skew°</span>
-          <label>x <input type="number" step="1" value="0" onchange={(e) => skew("x", e)} /></label>
-          <label>y <input type="number" step="1" value="0" onchange={(e) => skew("y", e)} /></label>
-        </div>
+      <div class="pathops">
+        <button class="ghost-btn" onclick={() => editor.simplifyPath()}>simplify</button>
+        <button class="ghost-btn" onclick={() => editor.outlineStroke()}>outline stroke</button>
+      </div>
+      {#if path.subpaths.length > 1}
+        <button
+          class="combine-all"
+          title="release compound — split subpaths into separate, individually styleable paths"
+          onclick={() => editor.releaseCompound()}
+          >release compound</button
+        >
       {/if}
+      <div class="offsetrow">
+        <span class="seglbl">offset</span>
+        <input type="number" step="1" bind:value={offsetDist} />
+        <button class="ghost-btn" onclick={() => editor.offsetPath(offsetDist)}>apply</button>
+      </div>
+      <div class="pairrow">
+        <span class="rlbl">skew°</span>
+        <label>x <input type="number" step="1" value="0" onchange={(e) => skew("x", e)} /></label>
+        <label>y <input type="number" step="1" value="0" onchange={(e) => skew("y", e)} /></label>
+      </div>
       {#if editor.objectSelected}
         <p class="hint">double-click to edit nodes</p>
       {/if}
@@ -821,7 +815,7 @@
     </section>
   {/if}
 
-  {#if advanced && (editor.components.length || editor.selectedPaths.length >= 1)}
+  {#if editor.components.length || editor.selectedPaths.length >= 1}
     <section class="components">
       <div class="lhead">
         <h2>components</h2>

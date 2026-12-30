@@ -1,7 +1,6 @@
 <script lang="ts">
   import type { Gradient, GradientStop, ImportedGradient } from "$lib/model/types";
   import { editor } from "$lib/stores/document.svelte";
-  import { settings } from "$lib/stores/settings.svelte";
   import { tools } from "$lib/stores/tool.svelte";
 
   import ColorInput from "./ColorInput.svelte";
@@ -18,9 +17,6 @@
    * one), which retires the separate keyword picker the old row needed.
    */
   type Kind = "color" | "currentColor" | "linear" | "radial";
-  // Gradients are an advanced paint; basic (touch-up) mode offers a colour only. An existing
-  // gradient still displays + edits — you just can't create one in basic.
-  const advanced = $derived(settings.uiLevel === "advanced");
 
   // A paint control: solid colour (ColorInput), or a linear/radial gradient whose def lives
   // in the document (referenced by `url(#id)`). Gradient edits go through the editor's
@@ -301,12 +297,8 @@
     <select class="kind" value={kind} aria-label="{label} kind" onchange={pickKind}>
       <option value="color">colour</option>
       <option value="currentColor">currentColor</option>
-      {#if advanced || kind === "linear"}
-        <option value="linear">linear gradient</option>
-      {/if}
-      {#if advanced || kind === "radial"}
-        <option value="radial">radial gradient</option>
-      {/if}
+      <option value="linear">linear gradient</option>
+      <option value="radial">radial gradient</option>
     </select>
   {/if}
 

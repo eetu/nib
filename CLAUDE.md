@@ -221,7 +221,7 @@ Per-area detail in `frontend/CLAUDE.md`.
   than its nodes (rotate, tilt): while one is active anchors are neither drawn nor hit-tested. That
   isn't decluttering — a circle's four anchors sit exactly on its box's edge-midpoint handles and
   anchors win the hit-test, so without it the tilt tool could not grab an ellipse at all.
-- **Rotate about a movable pivot is its own tool** (`tools/rotate.ts`, `e`, advanced-only). The
+- **Rotate about a movable pivot is its own tool** (`tools/rotate.ts`, `e`). The
   select tool's box turns about the box centre, which covers most rotation; what it can't do is
   swing a shape *around something else* — an arm about a shoulder, a spoke about a hub. A pivot
   handle inside the select tool would sit exactly where drag-to-move and double-click-to-node-edit
@@ -266,7 +266,7 @@ Per-area detail in `frontend/CLAUDE.md`.
   parent's — dragging the east handle of a box turned 30° widens the label along its own baseline
   instead of shearing it out across the parent's x. Move stays in the *parent* space, since
   "follow the cursor" is a screen direction. Both mappers are captured once per gesture.
-- **Tilt is affine, and that's the whole design** (`tools/distort.ts`, `k`, advanced-only). Dragging
+- **Tilt is affine, and that's the whole design** (`tools/distort.ts`, `k`). Dragging
   a box edge leans the shape with the opposite edge pinned; one drag carries both halves, since the
   motion *along* the edge shears and the motion *across* it foreshortens — which is what reads as a
   face tipping away rather than as two operations. It is **flat/parallel projection, not
@@ -593,10 +593,7 @@ client-side pro pillars, all running on the core):
      serialize 28) and apply-op is flat at ~1µs (O(1), independent of doc size). Canvas render is
      DOM-linear by construction and covered by the "large document stays interactive" e2e.
   5. **UI follow-ups — LANDED:** the duplicated grid toggle now lives *only* in the header snap
-     popover (the rail button is gone); the **basic/advanced** UI level gets a **first-run chooser**
-     (`WelcomeDialog`, shown once when `settings.uiLevelChosen` is false — persisting the pick retires
-     it, then it's Settings-only). e2e seed `nib:uiLevel` in a `beforeEach` so tests boot as returning
-     users; a dedicated first-run test covers the chooser.
+     popover (the rail button is gone).
   6. **Rotate/skew about a freely-movable pivot — LANDED.** It is a tool of its own (`e`), which
      is what the conflict with the select tool's drag-to-move + double-click-to-node-edit always
      implied: click places the pivot, drag turns about it, and numeric rotate/skew follow the same
@@ -801,8 +798,8 @@ client-side pro pillars, all running on the core):
     **standalone / GitHub-Pages build ships zero backend code** and stays a pure local file editor;
     when on, the files tab (`FilesPanel`: open · new · **rename** by double-click or context menu ·
     **delete** to the trash, the LAYERS-row pattern) + `FileSync` (WS) + `DocumentStore.applyRemote`
-    + `FileLink` (the header's "saved · local copy · down", which also reattaches on boot, honouring
-    `?file=`) + `AccountSettings` (who you're signed in as and your token — or, local, the folder
+    + `FileLink` (the header's "saved · local copy · down", which also opens a file on boot: `?file=`,
+    else `firstFile`'s, once `editor.ready`) + `AccountSettings` (who you're signed in as and your token — or, local, the folder
     and the MCP URL) make the co-editing visible in the browser. File CRUD is plain REST, **not**
     the op vocabulary. Clicking the file that's already open does nothing: reconnecting would drop
     the socket that hears where the file goes next. Connected, the browser's own folder mode is
@@ -940,14 +937,6 @@ client-side pro pillars, all running on the core):
   **E5 — and the editor track (A→B→E) — is complete; what remains is finalization**
   (coverage/fidelity on a real-SVG corpus, robustness + large-doc perf, UX polish, ship 1.0).
   Full plan: `~/.claude/plans/nib-full-svg-dom.md`.
-  Paired UX **(landed early, ahead of E):** a persisted **basic/advanced** UI preference
-  (`settings.uiLevel`, default **advanced**) — *basic* is the opt-in that declutters to
-  touch-up tools (select/node-edit/solid-style/save; hides the shapes rail group, arrange,
-  path craft, booleans, gradients, grouping, skew — and makes their shortcuts inert);
-  *advanced* is the full pro surface. Engine + LLM/MCP op surface stay full regardless; the
-  toggle only gates chrome. `ToolGroup.advanced` + `ADVANCED_TOOL_IDS` gate the rail +
-  shortcuts; `settings.uiLevel === "advanced"` gates Inspector sections + PaintInput
-  gradients; `SettingsDialog` switches it.
 
 The `added`/`attributes` model + op vocabulary + pluggable tools + grouped rail are
 shaped to absorb these. If a feature crosses into an unbuilt area, check the

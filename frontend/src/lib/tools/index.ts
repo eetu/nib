@@ -46,12 +46,10 @@ export type ToolDef = {
 };
 
 /** A rail section. `flyout` groups collapse into one rail slot with a popup once they hold
- *  more than one tool (so the rail stays scannable as shape primitives grow). `advanced`
- *  groups are hidden in the basic UI level (touch-up mode) — the engine still has them. */
+ *  more than one tool (so the rail stays scannable as shape primitives grow). */
 export type ToolGroup = {
   name: string;
   flyout?: boolean;
-  advanced?: boolean;
   tools: ToolDef[];
 };
 
@@ -69,7 +67,6 @@ export const TOOL_GROUPS: ToolGroup[] = [
     ],
   },
   {
-    // Point/create tools that are always available (unlike the advanced shape primitives).
     name: "draw",
     tools: [
       { id: "pen", tool: penTool, label: "pen", shortcut: "p", icon: PenTool },
@@ -89,12 +86,8 @@ export const TOOL_GROUPS: ToolGroup[] = [
     ],
   },
   {
-    // Shape primitives — rect / line / polygon / star slot in here and the group becomes a
-    // flyout automatically once there's more than one. Creating primitives is a from-scratch
-    // (advanced) activity, so the group is hidden in basic (touch-up) mode.
     name: "shapes",
     flyout: true,
-    advanced: true,
     tools: [
       { id: "circle", tool: circleTool, label: "circle", shortcut: "c", icon: Circle },
       { id: "rect", tool: rectTool, label: "rectangle", shortcut: "r", icon: Square },
@@ -104,10 +97,9 @@ export const TOOL_GROUPS: ToolGroup[] = [
     ],
   },
   {
-    // Transform tools that need a pro surface: the select tool's box already rotates about the
-    // centre, so this one exists for the pivot you place yourself.
+    // The select tool's box already rotates about the centre, so rotate exists for the pivot you
+    // place yourself.
     name: "transform",
-    advanced: true,
     tools: [
       {
         id: "rotate",
@@ -153,12 +145,6 @@ export const toolShortcuts: Record<string, ToolId> = {};
 for (const d of ALL) {
   if (d.shortcut) toolShortcuts[d.shortcut] = d.id;
 }
-
-/** Tool ids that live in an `advanced` group — hidden (and their shortcuts inert) in the
- *  basic UI level, so a basic user never activates an off-screen tool. */
-export const ADVANCED_TOOL_IDS: Set<ToolId> = new Set(
-  TOOL_GROUPS.filter((g) => g.advanced).flatMap((g) => g.tools.map((t) => t.id)),
-);
 
 export { hitTest } from "./hit";
 export { finishPen } from "./pen";
