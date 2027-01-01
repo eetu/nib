@@ -17,6 +17,9 @@
 @import url("https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700&family=Space+Grotesk:wght@400;500;600&display=swap");
 
 :root {
+  /* `only`: a browser is not to darken the page by itself, or the artwork's colours would be off. */
+  color-scheme: only light;
+
   /* Colors — light theme */
   --halo-body: #f0f0f0;
   --halo-bg-main: #ffffff;
@@ -51,6 +54,8 @@
 }
 
 :root[data-theme="dark"] {
+  color-scheme: only dark;
+
   --halo-body: #0f0f0f;
   --halo-bg-main: #252525;
   --halo-bg-light: #1c1c1c;
