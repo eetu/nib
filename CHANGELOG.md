@@ -6,6 +6,10 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+### Fixed
+
+- Safari's Adaptive Dark Mode no longer darkens the light colours of artwork and swatches.
+
 ## [0.4.0] - 2026-12-30
 
 ### Changed
